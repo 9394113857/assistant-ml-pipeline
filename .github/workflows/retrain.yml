@@ -92,7 +92,7 @@ jobs:
 
           if [ -z "$PR_NUMBER" ] || [ "$PR_NUMBER" = "null" ]; then
             PR_NUMBER="$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/pulls" \
-              --jq '.[] | select(.base.ref == "main") | .number' | head -n 1 || true)"
+              --jq 'map(select(.base.ref == "main"))[0].number // empty' || true)"
           fi
 
           if [ -z "$PR_NUMBER" ] || [ "$PR_NUMBER" = "null" ]; then
@@ -129,10 +129,12 @@ jobs:
     needs:
       - verify_merged_pr
     if: >-
-      github.event_name != 'workflow_run'
-      || needs.verify_merged_pr.outputs.should_train == 'true'
+      always()
+      && (
+        github.event_name != 'workflow_run'
+        || needs.verify_merged_pr.outputs.should_train == 'true'
+      )
     runs-on: ubuntu-latest
-    timeout-minutes: 30
     timeout-minutes: 30
 
     steps:
