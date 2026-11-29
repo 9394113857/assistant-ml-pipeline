@@ -61,8 +61,8 @@ jobs:
         run: python -m unittest discover -s tests -v
 
   # Request merge only after validation succeeds.
-  # Use the existing cross-repository PAT so the resulting main-branch
-  # merge push can trigger the downstream retraining workflow.
+  # Use this repository's GITHUB_TOKEN for same-repository PR operations.
+  # Cross-repository publication is handled separately by retrain.yml.
   enable-auto-merge:
     name: 🤖 Enable Auto-Merge After CI
     runs-on: ubuntu-latest
@@ -84,12 +84,12 @@ jobs:
 
       - name: 🤖 Enable Squash Auto-Merge
         env:
-          GH_TOKEN: ${{ secrets.ASSISTANT_REPO_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           if [ -z "$GH_TOKEN" ]; then
-            echo "::error::ASSISTANT_REPO_TOKEN is required to merge and trigger downstream workflows."
+            echo "::error::GitHub Actions token is unavailable. Check workflow permissions."
             exit 1
           fi
           gh pr merge "$PR_NUMBER" --auto --squash --match-head-commit "$PR_HEAD_SHA"
