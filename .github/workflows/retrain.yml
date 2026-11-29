@@ -64,19 +64,76 @@ concurrency:
 
 jobs:
 
-  retrain:
-
-    # A workflow_run trigger is accepted only for a successful PR CI run
-    # targeting main. Push, schedule, and manual runs remain supported.
+  # A GITHUB_TOKEN merge does not emit a push event for another workflow.
+  # workflow_run starts this gate after CI completes; only a verified merge
+  # into main is allowed to start the database/training job below.
+  verify_merged_pr:
+    name: 🔎 Verify CI Pull Request Merge
     if: >-
-      github.event_name != 'workflow_run'
-      || (
-        github.event.workflow_run.name == '🧪 Assistant ML Pipeline CI'
-        && github.event.workflow_run.conclusion == 'success'
-        && github.event.workflow_run.event == 'pull_request'
-        && github.event.workflow_run.pull_requests[0].base.ref == 'main'
-      )
+      github.event_name == 'workflow_run'
+      && github.event.workflow_run.name == '🧪 Assistant ML Pipeline CI'
+      && github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      pull-requests: read
+    outputs:
+      should_train: ${{ steps.verify.outputs.should_train }}
+    steps:
+      - name: 🔎 Confirm originating PR merged into main
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
 
+          if [ -z "$PR_NUMBER" ] || [ "$PR_NUMBER" = "null" ]; then
+            PR_NUMBER="$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/pulls" \
+              --jq 'map(select(.base.ref == "main"))[0].number // empty' || true)"
+          fi
+
+          if [ -z "$PR_NUMBER" ] || [ "$PR_NUMBER" = "null" ]; then
+            echo "should_train=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No PR targeting main was associated with this CI run; training skipped."
+            exit 0
+          fi
+
+          for attempt in $(seq 1 30); do
+            pr_json="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")"
+            base_branch="$(jq -r '.base.ref' <<< "$pr_json")"
+            merged="$(jq -r '.merged' <<< "$pr_json")"
+
+            if [ "$base_branch" != "main" ]; then
+              echo "should_train=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::PR #$PR_NUMBER targets $base_branch, not main; training skipped."
+              exit 0
+            fi
+
+            if [ "$merged" = "true" ]; then
+              echo "should_train=true" >> "$GITHUB_OUTPUT"
+              echo "Verified: PR #$PR_NUMBER is merged into main."
+              exit 0
+            fi
+
+            echo "Waiting for PR #$PR_NUMBER auto-merge (attempt $attempt/30)..."
+            sleep 10
+          done
+
+          echo "should_train=false" >> "$GITHUB_OUTPUT"
+          echo "::warning::PR #$PR_NUMBER was not merged within five minutes; training safely skipped."
+
+  retrain:
+    needs:
+      - verify_merged_pr
+    if: >-
+      always()
+      && (
+        github.event_name != 'workflow_run'
+        || needs.verify_merged_pr.outputs.should_train == 'true'
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -91,37 +148,6 @@ jobs:
 
       - name: 📥 Checkout ML Repository
         uses: actions/checkout@v4
-
-      # Auto-merge can finish immediately after the CI workflow completes.
-      # Poll briefly so training never starts from an unmerged PR.
-      - name: 🔎 Verify CI Pull Request Was Merged
-        if: github.event_name == 'workflow_run'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
-        run: |
-          set -euo pipefail
-          if [ -z "$PR_NUMBER" ] || [ "$PR_NUMBER" = "null" ]; then
-            echo "::error::The completed CI run did not include a pull request number."
-            exit 1
-          fi
-
-          for attempt in $(seq 1 30); do
-            pr_json="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")"
-            merged="$(jq -r '.merged' <<< "$pr_json")"
-            base_branch="$(jq -r '.base.ref' <<< "$pr_json")"
-
-            if [ "$merged" = "true" ] && [ "$base_branch" = "main" ]; then
-              echo "Verified: PR #$PR_NUMBER is merged into main."
-              exit 0
-            fi
-
-            echo "Waiting for PR #$PR_NUMBER to finish auto-merge (attempt $attempt/30)..."
-            sleep 10
-          done
-
-          echo "::error::PR #$PR_NUMBER was not merged into main within five minutes. Training was stopped."
-          exit 1
 
 
       # ======================================================
