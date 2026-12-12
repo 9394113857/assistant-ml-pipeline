@@ -5,12 +5,21 @@ import pandas as pd
 from intent_scope import INITIAL_INTENTS, prepare_training_data
 
 
+def reviewed(message, intent):
+    return {
+        "user_message": message,
+        "actual_intent": intent,
+        "reviewer_user_id": 101,
+        "reviewed_at": "2026-12-12T10:00:00",
+    }
+
+
 class IntentScopeTests(unittest.TestCase):
     def test_only_the_five_approved_intents_are_kept(self):
         frame = pd.DataFrame([
-            {"user_message": "Add this product to my cart", "actual_intent": "add_to_cart"},
-            {"user_message": "Show my orders", "actual_intent": "show_orders"},
-            {"user_message": "Hello", "actual_intent": "greeting"},
+            reviewed("Add this product to my cart", "add_to_cart"),
+            reviewed("Show my orders", "show_orders"),
+            reviewed("Hello", "greeting"),
         ])
 
         cleaned, report = prepare_training_data(frame)
@@ -24,8 +33,8 @@ class IntentScopeTests(unittest.TestCase):
 
     def test_case_and_whitespace_duplicates_are_removed(self):
         frame = pd.DataFrame([
-            {"user_message": " Add this product to my cart ", "actual_intent": "add_to_cart"},
-            {"user_message": "add   this product to my cart", "actual_intent": "add_to_cart"},
+            reviewed(" Add this product to my cart ", "add_to_cart"),
+            reviewed("add   this product to my cart", "add_to_cart"),
         ])
 
         cleaned, report = prepare_training_data(frame)
@@ -39,8 +48,8 @@ class IntentScopeTests(unittest.TestCase):
 
     def test_conflicting_duplicate_labels_are_rejected(self):
         frame = pd.DataFrame([
-            {"user_message": "check my order", "actual_intent": "show_orders"},
-            {"user_message": " CHECK   MY ORDER ", "actual_intent": "track_order"},
+            reviewed("check my order", "show_orders"),
+            reviewed(" CHECK   MY ORDER ", "track_order"),
         ])
 
         with self.assertRaisesRegex(ValueError, "Conflicting human-reviewed labels"):
@@ -48,9 +57,9 @@ class IntentScopeTests(unittest.TestCase):
 
     def test_blank_messages_and_out_of_scope_intents_are_excluded(self):
         frame = pd.DataFrame([
-            {"user_message": "   ", "actual_intent": "add_to_cart"},
-            {"user_message": "Hello", "actual_intent": "greeting"},
-            {"user_message": "Show my cart", "actual_intent": "view_cart"},
+            reviewed("   ", "add_to_cart"),
+            reviewed("Hello", "greeting"),
+            reviewed("Show my cart", "view_cart"),
         ])
 
         cleaned, _ = prepare_training_data(frame)
