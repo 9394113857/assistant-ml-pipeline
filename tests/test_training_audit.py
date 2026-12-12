@@ -33,13 +33,13 @@ class TestTrainingAuditEligibility(unittest.TestCase):
         frame = self.make_frame()
         frame.loc[0, "reviewer_user_id"] = None
         data, _ = prepare_training_data(frame)
-        self.assertEqual(data["user_message"].tolist(), ["Show my cart"])
+        self.assertEqual(data["user_message"].tolist(), ["show my cart"])
 
     def test_missing_review_timestamp_is_excluded(self):
         frame = self.make_frame()
         frame.loc[0, "reviewed_at"] = None
         data, _ = prepare_training_data(frame)
-        self.assertEqual(data["user_message"].tolist(), ["Show my cart"])
+        self.assertEqual(data["user_message"].tolist(), ["show my cart"])
 
     def test_missing_either_audit_field_excludes_row(self):
         frame = self.make_frame()
