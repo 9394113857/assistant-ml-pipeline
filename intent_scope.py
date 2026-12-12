@@ -34,7 +34,12 @@ def prepare_training_data(frame):
     Only human-reviewed actual_intent values are accepted. A normalized message
     with conflicting labels is rejected instead of being silently assigned one.
     """
-    required_columns = {"user_message", "actual_intent"}
+    required_columns = {
+        "user_message",
+        "actual_intent",
+        "reviewer_user_id",
+        "reviewed_at",
+    }
     missing_columns = required_columns.difference(frame.columns)
     if missing_columns:
         raise ValueError(
@@ -45,7 +50,12 @@ def prepare_training_data(frame):
     data = frame.copy()
     rows_fetched = len(data)
 
-    data = data.dropna(subset=["user_message", "actual_intent"]).copy()
+    # A label is eligible only when both audit fields prove a reviewer
+    # identity and review timestamp were recorded. This is evidence of an
+    # audit-complete row, not independent proof that the reviewer was human.
+    data = data.dropna(
+        subset=["user_message", "actual_intent", "reviewer_user_id", "reviewed_at"]
+    ).copy()
     data["user_message"] = data["user_message"].astype(str).str.strip()
     data["actual_intent"] = (
         data["actual_intent"].astype(str).str.strip().str.casefold()
