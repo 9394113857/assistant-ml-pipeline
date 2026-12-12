@@ -108,9 +108,11 @@ def main():
         for intent in INITIAL_INTENTS
     )
     query = text(f"""
-        SELECT user_message, actual_intent
+        SELECT user_message, actual_intent, reviewer_user_id, reviewed_at
         FROM {TABLE_NAME}
         WHERE model_version = :source_model_version
+          AND reviewer_user_id IS NOT NULL
+          AND reviewed_at IS NOT NULL
           AND actual_intent IS NOT NULL
           AND BTRIM(actual_intent) <> ''
           AND user_message IS NOT NULL
