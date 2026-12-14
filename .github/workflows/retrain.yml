@@ -44,6 +44,7 @@ on:
 permissions:
   contents: read
   pull-requests: read
+  actions: read
 
 
 # ============================================================
@@ -149,6 +150,31 @@ jobs:
       - name: 📥 Checkout ML Repository
         uses: actions/checkout@v4
 
+      - name: 📚 Download previous privacy-safe training snapshot
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          PREVIOUS_RUN_ID=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/retrain.yml/runs?branch=main&per_page=100" \
+            --jq '.workflow_runs[] | select(.conclusion == "success") | .id' | head -n 1 || true)
+          if [ -n "$PREVIOUS_RUN_ID" ]; then
+            mkdir -p previous-snapshot
+            if gh run download "$PREVIOUS_RUN_ID" --repo "$GITHUB_REPOSITORY" --name ml-training-snapshot --dir previous-snapshot; then
+              echo "previous_run_id=$PREVIOUS_RUN_ID" >> "$GITHUB_OUTPUT"
+              echo "previous_snapshot=available" >> "$GITHUB_OUTPUT"
+            else
+              echo "previous_run_id=$PREVIOUS_RUN_ID" >> "$GITHUB_OUTPUT"
+              echo "previous_snapshot=unavailable" >> "$GITHUB_OUTPUT"
+              echo "::notice::Previous successful run has no retained training snapshot."
+            fi
+          else
+            echo "previous_run_id=none" >> "$GITHUB_OUTPUT"
+            echo "previous_snapshot=unavailable" >> "$GITHUB_OUTPUT"
+          fi
+
+
 
       # ======================================================
       # STEP 2: SETUP PYTHON 3.11
@@ -207,7 +233,166 @@ jobs:
 
 
       # ======================================================
-      # STEP 6: TRAIN FIVE-INTENT ASSISTANT MODEL
+      # STEP 6: RESOLVE THE NEXT MODEL ID AND PRODUCTION BASELINE
+      # ======================================================
+      - name: 🧾 Prepare model identity and production baseline
+        id: baseline
+        env:
+          TOKEN: ${{ secrets.ASSISTANT_REPO_TOKEN }}
+          REPO: ${{ secrets.ASSISTANT_REPO_NAME }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${TOKEN:-}" ] || [ -z "${REPO:-}" ]; then
+            echo "::error::ASSISTANT_REPO_TOKEN or ASSISTANT_REPO_NAME is missing."
+            exit 1
+          fi
+          git clone --depth 1 "https://x-access-token:${TOKEN}@github.com/${REPO}.git" assistant-service-baseline
+          git -C assistant-service-baseline fetch --tags --force
+          export GH_TOKEN="$TOKEN"
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+
+          def assigned_literal(path, name):
+              tree = ast.parse(Path(path).read_text(encoding="utf-8"))
+              for node in ast.walk(tree):
+                  if isinstance(node, ast.Assign) and any(
+                      isinstance(target, ast.Name) and target.id == name
+                      for target in node.targets
+                  ):
+                      return ast.literal_eval(node.value)
+              raise SystemExit(f"Trusted registry assignment {name} is missing.")
+
+          pipeline_intents = assigned_literal("intent_scope.py", "SUPPORTED_INTENTS")
+          service_scope = Path("assistant-service-baseline/app/services/ml_intent_scope.py")
+          service_registry = Path("assistant-service-baseline/app/services/intent_registry.py")
+          supported_intents = assigned_literal(service_scope, "SUPPORTED_REVIEW_INTENTS")
+          registry_tree = ast.parse(service_registry.read_text(encoding="utf-8"))
+          handler_keys = set()
+          for node in ast.walk(registry_tree):
+              if isinstance(node, ast.Assign) and any(
+                  isinstance(target, ast.Name) and target.id == "INTENT_HANDLER_MAP"
+                  for target in node.targets
+              ):
+                  handler_keys = {
+                      ast.literal_eval(key) for key in node.value.keys
+                      if isinstance(key, ast.Constant) and isinstance(key.value, str)
+                  }
+                  break
+          if set(pipeline_intents) != set(supported_intents):
+              raise SystemExit(
+                  "Pipeline intent catalogue differs from Assistant-Service SUPPORTED_REVIEW_INTENTS."
+              )
+          if not set(supported_intents).issubset(handler_keys):
+              missing = sorted(set(supported_intents) - handler_keys)
+              raise SystemExit(f"Registered intents have no application handler: {missing}")
+          print(
+              f"Registry synchronization passed: {len(supported_intents)} intents; "
+              "every class has an Assistant-Service handler."
+          )
+          PY
+          mkdir -p models
+          MODEL_NUMBER=0
+          CURRENT_MODEL_ID="ml_five_intent_v1"
+          LATEST_MERGED_MODEL_CLASSES="add_to_cart, view_cart, show_orders, track_order, cancel_order"
+          if [ -s assistant-service-baseline/models/model_manifest.json ]; then
+            CURRENT_MODEL_ID=$(jq -er '.model_id' assistant-service-baseline/models/model_manifest.json)
+            if [[ ! "$CURRENT_MODEL_ID" =~ ^model-[0-9]{4,}$ ]]; then
+              echo "::error::Assistant-Service model manifest has an invalid model identity."
+              exit 1
+            fi
+            MODEL_NUMBER=$((10#${CURRENT_MODEL_ID#model-}))
+            LATEST_MERGED_MODEL_CLASSES=$(jq -r '.classes | join(", ")' assistant-service-baseline/models/model_manifest.json)
+          fi
+          NEXT_NUMBER=$((MODEL_NUMBER + 1))
+          MODEL_ID=$(printf 'model-%04d' "$NEXT_NUMBER")
+          if [ -s assistant-service-baseline/models/assistant_intent_model.pkl ]; then
+            cp assistant-service-baseline/models/assistant_intent_model.pkl models/production_model.pkl
+            echo "PRODUCTION_MODEL_PATH=models/production_model.pkl" >> "$GITHUB_ENV"
+            if [ -s assistant-service-baseline/models/model_manifest.json ]; then
+              cp assistant-service-baseline/models/model_manifest.json models/production_model_manifest.json
+              echo "PRODUCTION_MODEL_MANIFEST_PATH=models/production_model_manifest.json" >> "$GITHUB_ENV"
+            else
+              echo "PRODUCTION_MODEL_MANIFEST_PATH=" >> "$GITHUB_ENV"
+            fi
+            echo "Existing production model copied for candidate-vs-production evaluation."
+          else
+            echo "PRODUCTION_MODEL_PATH=" >> "$GITHUB_ENV"
+            echo "PRODUCTION_MODEL_MANIFEST_PATH=" >> "$GITHUB_ENV"
+            echo "No prior production artifact found; baseline comparison will be reported unavailable."
+          fi
+          OPEN_MODEL_PR_JSON=$(gh api "repos/$REPO/pulls?state=open&per_page=100" --jq ".[] | select(.head.ref == \"ml-model/$MODEL_ID\")" | head -n 1 || true)
+          OPEN_MODEL_PR_URL=$(printf '%s' "$OPEN_MODEL_PR_JSON" | jq -r '.html_url // empty' || true)
+          OPEN_MODEL_PR_BRANCH=$(printf '%s' "$OPEN_MODEL_PR_JSON" | jq -r '.head.ref // empty' || true)
+          echo "existing_pr_url=${OPEN_MODEL_PR_URL:-}" >> "$GITHUB_OUTPUT"
+          echo "existing_pr_branch=${OPEN_MODEL_PR_BRANCH:-}" >> "$GITHUB_OUTPUT"
+          echo "EXISTING_MODEL_PR_URL=${OPEN_MODEL_PR_URL:-}" >> "$GITHUB_ENV"
+          LATEST_MERGED_MODEL_ID="$CURRENT_MODEL_ID"
+          LATEST_MODEL_MAIN_SHA=$(git -C assistant-service-baseline rev-parse HEAD)
+          LATEST_MODEL_PR_URL="unavailable"
+          LATEST_MODEL_MERGE_SHA="unavailable"
+          PR_JSON=$(gh api "repos/$REPO/pulls?state=closed&per_page=100" --jq ".[] | select(.merged_at != null and .head.ref == \"ml-model/$CURRENT_MODEL_ID\")" | head -n 1 || true)
+          if [ -z "$PR_JSON" ]; then PR_JSON='{}'; fi
+          LATEST_MODEL_PR_URL=$(printf '%s' "$PR_JSON" | jq -r '.html_url // "unavailable"')
+          LATEST_MODEL_MERGE_SHA=$(printf '%s' "$PR_JSON" | jq -r '.merge_commit_sha // "unavailable"')
+          mapfile -t MODEL_RELEASE_TAGS < <(
+            while IFS= read -r tag; do
+              manifest=$(git -C assistant-service-baseline show "$tag:models/model_manifest.json" 2>/dev/null || true)
+              if [ -n "$manifest" ] && [ "$(printf '%s' "$manifest" | jq -r '.model_id // empty')" = "$LATEST_MERGED_MODEL_ID" ]; then
+                printf '%s\n' "$tag"
+              fi
+            done < <(git -C assistant-service-baseline tag --list 'v*' --sort=-version:refname)
+          )
+          if [ "$LATEST_MERGED_MODEL_ID" = "ml_five_intent_v1" ]; then
+            RELEASE_TAG_STATUS="LEGACY_MODEL; dynamic model promotion and release tag required"
+          elif [ "${#MODEL_RELEASE_TAGS[@]}" -eq 0 ]; then
+            RELEASE_TAG_STATUS="RELEASE_TAG_REQUIRED"
+          elif [ "${#MODEL_RELEASE_TAGS[@]}" -eq 1 ]; then
+            RELEASE_TAG_STATUS="TAG_AVAILABLE:${MODEL_RELEASE_TAGS[0]}"
+          else
+            RELEASE_TAG_STATUS="MULTIPLE_TAGS_SELECT_EXPLICITLY:${MODEL_RELEASE_TAGS[*]}"
+          fi
+
+          HEALTH_CODE=$(curl --silent --show-error --output /tmp/assistant-health.json --write-out "%{http_code}" --max-time 20 "https://assistant-service-g24j.onrender.com/" || true)
+          if [ "$HEALTH_CODE" = "200" ]; then
+            DEPLOYED_MODEL_ID=$(jq -r '.build.model_id // "unavailable"' /tmp/assistant-health.json)
+            DEPLOYED_COMMIT=$(jq -r '.build.commit // "unavailable"' /tmp/assistant-health.json)
+            DEPLOYED_VERSION=$(jq -r '.build.version // "unavailable"' /tmp/assistant-health.json)
+            DEPLOYED_MODEL_LOADED=$(jq -r '.build.model_loaded // "not-reported"' /tmp/assistant-health.json)
+            DEPLOYED_MODEL_CLASSES=$(jq -r '(.build.model_classes // []) | join(", ")' /tmp/assistant-health.json)
+          else
+            DEPLOYED_MODEL_ID="unavailable"
+            DEPLOYED_COMMIT="unavailable"
+            DEPLOYED_VERSION="unavailable"
+            DEPLOYED_MODEL_LOADED="unavailable"
+            DEPLOYED_MODEL_CLASSES="unavailable"
+          fi
+          PRODUCTION_HEALTH_HTTP="$HEALTH_CODE"
+
+          {
+            echo "MODEL_ID=$MODEL_ID"
+            echo "LATEST_MERGED_MODEL_ID=$LATEST_MERGED_MODEL_ID"
+            echo "LATEST_MERGED_MODEL_CLASSES=$LATEST_MERGED_MODEL_CLASSES"
+            echo "LATEST_MODEL_MAIN_SHA=$LATEST_MODEL_MAIN_SHA"
+            echo "LATEST_MODEL_PR_URL=$LATEST_MODEL_PR_URL"
+            echo "LATEST_MODEL_MERGE_SHA=$LATEST_MODEL_MERGE_SHA"
+            echo "RELEASE_TAG_STATUS=$RELEASE_TAG_STATUS"
+            echo "DEPLOYED_MODEL_ID=$DEPLOYED_MODEL_ID"
+            echo "DEPLOYED_COMMIT=$DEPLOYED_COMMIT"
+            echo "DEPLOYED_VERSION=$DEPLOYED_VERSION"
+            echo "DEPLOYED_MODEL_LOADED=$DEPLOYED_MODEL_LOADED"
+            echo "DEPLOYED_MODEL_CLASSES=$DEPLOYED_MODEL_CLASSES"
+            echo "PRODUCTION_HEALTH_HTTP=$PRODUCTION_HEALTH_HTTP"
+          } >> "$GITHUB_ENV"
+          echo "model_id=$MODEL_ID" >> "$GITHUB_OUTPUT"
+          echo "Next immutable model identity: $MODEL_ID"
+          echo "Latest merged model: $LATEST_MERGED_MODEL_ID; release status: $RELEASE_TAG_STATUS"
+          echo "Production health: version=$DEPLOYED_VERSION model=$DEPLOYED_MODEL_ID commit=$DEPLOYED_COMMIT"
+
+      # ======================================================
+      # STEP 7: TRAIN ALL ELIGIBLE REGISTERED INTENTS
+
       # ======================================================
       # Executes train.py.
       #
@@ -222,12 +407,16 @@ jobs:
       # Training failures are evaluated in the final step.
       # ======================================================
 
-      - name: 🚀 Train Five-Intent Assistant Model
+      - name: 🚀 Train Eligible Registered Intent Classes
         id: train_step
         continue-on-error: true
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           PYTHONUNBUFFERED: "1"
+          MODEL_ID: ${{ steps.baseline.outputs.model_id }}
+          PRODUCTION_MODEL_PATH: ${{ env.PRODUCTION_MODEL_PATH }}
+          PRODUCTION_MODEL_MANIFEST_PATH: ${{ env.PRODUCTION_MODEL_MANIFEST_PATH }}
+          PREVIOUS_TRAINING_SNAPSHOT: previous-snapshot/training_snapshot.json
         shell: bash
         run: |
           set -o pipefail
@@ -251,15 +440,43 @@ jobs:
         if: always()
         shell: bash
         run: |
-          ROWS=$(grep '^TRAINING_ROWS=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
-          ACCURACY=$(grep '^MODEL_ACCURACY=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
-          STATUS=$(grep '^TRAINING_STATUS=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
-          SAVED=$(grep '^MODEL_SAVED=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
+          if [ -f training_output.log ]; then
+            ROWS=$(grep '^TRAINING_ROWS=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
+            ACCURACY=$(grep '^MODEL_ACCURACY=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
+          MACRO_F1=$(grep '^MODEL_MACRO_F1=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
+          CLASS_IMBALANCE=$(grep '^CLASS_IMBALANCE_RATIO=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
+            STATUS=$(grep '^TRAINING_STATUS=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
+            SAVED=$(grep '^MODEL_SAVED=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
+            MODEL_ID=$(grep '^MODEL_ID=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
+            ARTIFACT_SHA256=$(grep '^ARTIFACT_SHA256=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
+            ELIGIBILITY_JSON=$(grep '^ELIGIBILITY_REPORT_JSON=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2- || true)
+          else
+            ROWS=0
+            ACCURACY=N/A
+            STATUS=MODEL_PR_ALREADY_OPEN
+            SAVED=false
+            MODEL_ID=${{ steps.baseline.outputs.model_id }}
+            ARTIFACT_SHA256=N/A
+            ELIGIBILITY_JSON='{}'
+          fi
 
           echo "rows=${ROWS:-N/A}" >> "$GITHUB_OUTPUT"
           echo "accuracy=${ACCURACY:-N/A}" >> "$GITHUB_OUTPUT"
+          echo "macro_f1=${MACRO_F1:-N/A}" >> "$GITHUB_OUTPUT"
+          echo "class_imbalance_ratio=${CLASS_IMBALANCE:-N/A}" >> "$GITHUB_OUTPUT"
           echo "training_status=${STATUS:-FAILED}" >> "$GITHUB_OUTPUT"
           echo "model_saved=${SAVED:-false}" >> "$GITHUB_OUTPUT"
+          echo "model_id=${MODEL_ID:-${{ steps.baseline.outputs.model_id }}}" >> "$GITHUB_OUTPUT"
+          echo "artifact_sha256=${ARTIFACT_SHA256:-N/A}" >> "$GITHUB_OUTPUT"
+          if [ -z "${ELIGIBILITY_JSON:-}" ]; then
+            ELIGIBILITY_JSON='{}'
+          fi
+          DELIMITER="ELIGIBILITY_${GITHUB_RUN_ID}"
+          {
+            echo "eligibility_json<<$DELIMITER"
+            echo "$ELIGIBILITY_JSON"
+            echo "$DELIMITER"
+          } >> "$GITHUB_OUTPUT"
 
 
       # ======================================================
@@ -274,19 +491,170 @@ jobs:
       # models/assistant_intent_model.pkl
       # ======================================================
 
-      - name: 🔎 Verify Newly Trained Model
+      - name: 📊 Build dynamic per-class email and day-over-day report
+        id: report
+        if: always()
+        env:
+          ELIGIBILITY_JSON: ${{ steps.metrics.outputs.eligibility_json }}
+          PREVIOUS_RUN_ID: ${{ steps.previous.outputs.previous_run_id }}
+          PREVIOUS_SNAPSHOT_STATUS: ${{ steps.previous.outputs.previous_snapshot }}
+        shell: bash
+        run: |
+          python - <<'PY'
+          import html
+          import json
+          import os
+          from pathlib import Path
+
+          try:
+              report = json.loads(os.environ.get("ELIGIBILITY_JSON") or "{}")
+          except json.JSONDecodeError:
+              report = {}
+
+          class_report = report.get("class_report", {})
+          pending_count = sum(1 for details in class_report.values() if details.get("status") == "pending_review")
+          insufficient_count = sum(1 for details in class_report.values() if details.get("status") == "insufficient_examples")
+          rows = []
+          for intent, details in sorted(class_report.items()):
+              rows.append(
+                  "<tr>"
+                  f"<td>{html.escape(intent)}</td>"
+                  f"<td>{details.get('reviewed_unique_examples', 0)}</td>"
+                  f"<td>{details.get('minimum_required', 0)}</td>"
+                  f"<td>{details.get('additional_examples_needed', 0)}</td>"
+                  f"<td>{html.escape(str(details.get('status', 'unknown')))}</td>"
+                  "</tr>"
+              )
+          summary = (
+              "<p><b>Registered classes:</b> {registered} &nbsp; "
+              "<b>Reviewed classes:</b> {reviewed} &nbsp; "
+              "<b>Eligible classes:</b> {eligible} &nbsp; "
+              "<b>Trained classes:</b> {trained} &nbsp; "
+              "<b>Pending review:</b> {pending} &nbsp; "
+              "<b>Insufficient examples:</b> {insufficient}</p>"
+              "<p><b>Invalid label rows:</b> {invalid} &nbsp; "
+              "<b>Conflicting label rows:</b> {conflicts} &nbsp; "
+              "<b>Duplicate rows removed:</b> {duplicates}</p>"
+          ).format(
+              registered=report.get("registered_intent_classes", 0),
+              reviewed=report.get("reviewed_intent_classes", 0),
+              eligible=report.get("eligible_intent_classes", 0),
+              trained=report.get("trained_intent_classes", 0),
+              pending=pending_count,
+              insufficient=insufficient_count,
+              invalid=report.get("invalid_label_rows", 0),
+              conflicts=report.get("conflicting_label_rows", 0),
+              duplicates=report.get("duplicate_rows_removed", 0),
+          )
+          manifest_path = Path("models/model_manifest.json")
+          performance_rows = []
+          if manifest_path.is_file():
+              manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+              for intent, metrics in sorted(manifest.get("metrics", {}).get("per_class", {}).items()):
+                  performance_rows.append(
+                      "<tr>"
+                      f"<td>{html.escape(intent)}</td>"
+                      f"<td>{metrics.get('precision', 0):.4f}</td>"
+                      f"<td>{metrics.get('recall', 0):.4f}</td>"
+                      f"<td>{metrics.get('f1', 0):.4f}</td>"
+                      f"<td>{metrics.get('support', 0)}</td>"
+                      "</tr>"
+                  )
+          metrics_table = (
+              "<h3>Candidate model per-class evaluation</h3>"
+              "<table border='1' cellpadding='6' cellspacing='0'>"
+              "<tr><th>Intent</th><th>Precision</th><th>Recall</th><th>F1</th><th>Test support</th></tr>"
+              + "".join(performance_rows)
+              + "</table>"
+          )
+          class_table = (
+              summary
+              + "<table border='1' cellpadding='6' cellspacing='0'>"
+              + "<tr><th>Registered intent</th><th>Reviewed unique examples</th>"
+              + "<th>Minimum required</th><th>Additional needed</th><th>Status</th></tr>"
+              + "".join(rows)
+              + "</table>"
+          )
+
+          previous_path = Path("previous-snapshot/training_snapshot.json")
+          previous = {}
+          if previous_path.is_file():
+              previous = json.loads(previous_path.read_text(encoding="utf-8"))
+          current_counts = report.get("unique_messages_per_intent", {})
+          previous_counts = previous.get("reviewed_unique_examples_per_intent", {})
+          delta_rows = []
+          for intent in sorted(set(current_counts) | set(previous_counts)):
+              current = int(current_counts.get(intent, 0))
+              prior = int(previous_counts.get(intent, 0))
+              delta = current - prior
+              delta_rows.append(
+                  "<tr>"
+                  f"<td>{html.escape(intent)}</td><td>{prior}</td>"
+                  f"<td>{current}</td><td>{delta:+d}</td></tr>"
+              )
+          if previous:
+              current_total = sum(int(value) for value in current_counts.values())
+              previous_total = sum(int(value) for value in previous_counts.values())
+              net_change = current_total - previous_total
+              delta_summary = (
+                  f"<p>Compared with previous successful run "
+                  f"{html.escape(str(os.environ.get('PREVIOUS_RUN_ID', 'unknown')))} "
+                  f"({html.escape(str(previous.get('captured_at_utc', 'unknown')))}): "
+                  f"{net_change:+d} net reviewed unique examples across registered classes.</p>"
+              )
+          else:
+              delta_summary = "<p>Previous snapshot unavailable; per-class growth comparison starts with this run.</p>"
+          delta_table = (
+              delta_summary
+              + "<table border='1' cellpadding='6' cellspacing='0'>"
+              + "<tr><th>Intent</th><th>Previous reviewed unique</th>"
+              + "<th>Current reviewed unique</th><th>Change</th></tr>"
+              + "".join(delta_rows)
+              + "</table>"
+          )
+          delimiter = "CLASS_REPORT_" + os.environ.get("GITHUB_RUN_ID", "local")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"metrics_table<<{delimiter}_METRICS\n{metrics_table}\n{delimiter}_METRICS\n")
+              output.write(f"class_table<<{delimiter}\n{class_table}\n{delimiter}\n")
+              output.write(f"delta_table<<{delimiter}_DELTA\n{delta_table}\n{delimiter}_DELTA\n")
+          PY
+
+      - name: 📦 Archive privacy-safe training snapshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ml-training-snapshot
+          path: reports/training_snapshot.json
+          if-no-files-found: ignore
+          retention-days: 90
+
+      - name: 🔎 Verify Dynamic Model Artifact and Manifest
         id: check_model
         if: always()
         shell: bash
         run: |
-          if [ "${{ steps.train_step.outcome }}" = "success" ] && \
-             [ "${{ steps.metrics.outputs.model_saved }}" = "true" ] && \
-             [ -s "models/assistant_intent_model.pkl" ]; then
+          if [ "${{ steps.train_step.outcome }}" = "success" ] &&
+             [ "${{ steps.metrics.outputs.model_saved }}" = "true" ] &&
+             [ -s "models/assistant_intent_model.pkl" ] &&
+             [ -s "models/model_manifest.json" ]; then
+            python - <<'PY'
+            import hashlib, json
+            from pathlib import Path
+            manifest = json.loads(Path("models/model_manifest.json").read_text())
+            artifact = Path("models/assistant_intent_model.pkl")
+            digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+            if manifest.get("model_id") != "${{ steps.metrics.outputs.model_id }}":
+                raise SystemExit("Manifest model identity does not match training output.")
+            if manifest.get("artifact", {}).get("sha256") != digest:
+                raise SystemExit("Manifest artifact SHA-256 does not match the model.")
+            if len(manifest.get("classes", [])) < 2:
+                raise SystemExit("A promoted model must contain at least two classes.")
+            print("Dynamic model artifact and manifest verified.")
+            PY
             echo "model_exists=true" >> "$GITHUB_OUTPUT"
-            echo "Five-intent model artifact verified."
           else
             echo "model_exists=false" >> "$GITHUB_OUTPUT"
-            echo "No validated model artifact is available."
+            echo "No validated model artifact/manifest is available."
           fi
 
 
@@ -306,66 +674,116 @@ jobs:
       # This is not an automatic production deployment.
       # ======================================================
 
-      - name: 📤 Create Assistant-Service Model Update Pull Request
+      - name: 📦 Archive trusted model candidate for cross-repository verification
+        if: steps.check_model.outputs.model_exists == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: assistant-model-candidate-${{ steps.metrics.outputs.model_id }}-${{ github.run_id }}
+          path: |
+            models/assistant_intent_model.pkl
+            models/model_manifest.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: 📤 Create or Update Assistant-Service Model Promotion Pull Request
         id: deploy_step
         if: steps.check_model.outputs.model_exists == 'true'
         env:
           TOKEN: ${{ secrets.ASSISTANT_REPO_TOKEN }}
           REPO: ${{ secrets.ASSISTANT_REPO_NAME }}
+          MODEL_ID: ${{ steps.metrics.outputs.model_id }}
+          EXISTING_PR_URL: ${{ steps.baseline.outputs.existing_pr_url }}
+          EXISTING_PR_BRANCH: ${{ steps.baseline.outputs.existing_pr_branch }}
+          TRAINING_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         shell: bash
         run: |
           set -euo pipefail
+          git clone "https://x-access-token:${TOKEN}@github.com/${REPO}.git" target_repo
+          cd target_repo
+          git fetch origin main
+          git checkout -B main origin/main
 
-          if [ -z "$TOKEN" ] || [ -z "$REPO" ]; then
-            echo "::error::ASSISTANT_REPO_TOKEN or ASSISTANT_REPO_NAME is missing."
-            exit 1
+          MAIN_MODEL_ID="ml_five_intent_v1"
+          if [ -s models/model_manifest.json ]; then
+            MAIN_MODEL_ID=$(jq -er '.model_id' models/model_manifest.json)
+            if [[ ! "$MAIN_MODEL_ID" =~ ^model-[0-9]{4,}$ ]]; then
+              echo "::error::Current Assistant-Service model manifest has an invalid model identity."
+              exit 1
+            fi
+          fi
+          if [[ "$MAIN_MODEL_ID" =~ ^model-([0-9]+)$ ]] && [[ "$MODEL_ID" =~ ^model-([0-9]+)$ ]]; then
+            MAIN_MODEL_NUMBER=0
+            CANDIDATE_MODEL_NUMBER=0
+            if [[ "$MAIN_MODEL_ID" =~ ^model-([0-9]+)$ ]]; then
+              MAIN_MODEL_NUMBER=$((10#${BASH_REMATCH[1]}))
+            fi
+            if [[ "$MODEL_ID" =~ ^model-([0-9]+)$ ]]; then
+              CANDIDATE_MODEL_NUMBER=$((10#${BASH_REMATCH[1]}))
+            fi
+            if [ "$MAIN_MODEL_NUMBER" -ge "$CANDIDATE_MODEL_NUMBER" ]; then
+              echo "deployment_status=already_promoted_or_superseded" >> "$GITHUB_OUTPUT"
+              echo "Candidate model identity is no longer newer than Assistant-Service main; stale promotion skipped."
+              exit 0
+            fi
           fi
 
-          BRANCH="ml-model/five-intent-${GITHUB_RUN_ID}"
-
-          git clone "https://x-access-token:${TOKEN}@github.com/${REPO}.git" target_repo
-
-          cd target_repo
-
-          git checkout -b "$BRANCH"
+          if [ -n "$EXISTING_PR_BRANCH" ]; then
+            if git fetch origin "$EXISTING_PR_BRANCH"; then
+              BRANCH="$EXISTING_PR_BRANCH"
+              git checkout -B "$BRANCH" FETCH_HEAD
+              echo "Updating existing model promotion branch $BRANCH."
+            else
+              BRANCH="ml-model/${MODEL_ID}"
+              git checkout -b "$BRANCH" main
+              echo "Existing PR branch was unavailable; preparing a new branch after main was checked."
+            fi
+          else
+            BRANCH="ml-model/${MODEL_ID}"
+            git checkout -b "$BRANCH" main
+          fi
 
           mkdir -p models
-
           cp "../models/assistant_intent_model.pkl" models/assistant_intent_model.pkl
-
+          cp "../models/model_manifest.json" models/model_manifest.json
           git config user.name "Assistant ML Bot"
           git config user.email "ml-bot@example.com"
-
-          git add models/assistant_intent_model.pkl
+          git add models/assistant_intent_model.pkl models/model_manifest.json
 
           if git diff --cached --quiet; then
-            echo "deployment_status=no_changes" >> "$GITHUB_OUTPUT"
-            echo "The validated model is identical to the current Assistant-Service artifact."
+            echo "deployment_status=existing_pr_unchanged" >> "$GITHUB_OUTPUT"
+            echo "pull_request_url=${EXISTING_PR_URL:-}" >> "$GITHUB_OUTPUT"
+            echo "Candidate artifact and manifest are unchanged; no duplicate commit created."
             exit 0
           fi
 
-          git commit -m "Update validated five-intent assistant model"
-
+          git commit -m "Promote dynamic assistant model ${MODEL_ID}"
           git push --set-upstream origin "$BRANCH"
-
           export GH_TOKEN="$TOKEN"
+          CLASS_LIST=$(jq -r '.classes | join(", ")' models/model_manifest.json)
+          METRICS=$(jq -c '.metrics' models/model_manifest.json)
+          PR_BODY="Automated model-only promotion from assistant-ml-pipeline.
 
-          PR_URL=$(gh pr create \
-            --repo "$REPO" \
-            --base main \
-            --head "$BRANCH" \
-            --title "Update validated five-intent assistant model" \
-            --body "Automated model artifact update from assistant-ml-pipeline.
+          - Model identity: ${MODEL_ID}
+          - Classes: ${CLASS_LIST}
+          - Metrics: ${METRICS}
+          - Artifact SHA-256: $(jq -r '.artifact.sha256' models/model_manifest.json)
+          - Training run: ${TRAINING_RUN_URL}
+          - Source commit: ${GITHUB_SHA}
+          - Changes are limited to the model artifact and its manifest.
+          - Assistant-Service CI validates trusted training provenance, class registry, quality metrics, exact changed-file allowlist and artifact SHA-256 before requesting auto-merge.
+          - This merge does not deploy production; a separate immutable release tag and controlled deployment are required."
 
-          - Scope: add_to_cart, view_cart, show_orders, track_order, cancel_order
-          - Training run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          - The model passed the configured data-quality and evaluation gates.
-          - This pull request requires review before it can reach main or production.")
-
-          echo "deployment_status=pull_request_created" >> "$GITHUB_OUTPUT"
+          if [ -n "$EXISTING_PR_URL" ]; then
+            PR_URL="$EXISTING_PR_URL"
+            gh pr edit "$PR_URL" --repo "$REPO" --title "🧠 Promote Assistant ML model ${MODEL_ID}" --body "$PR_BODY"
+            echo "deployment_status=existing_pull_request_updated" >> "$GITHUB_OUTPUT"
+          else
+            PR_URL=$(gh pr create --repo "$REPO" --base main --head "$BRANCH" \
+              --title "🧠 Promote Assistant ML model ${MODEL_ID}" --body "$PR_BODY")
+            echo "deployment_status=pull_request_created" >> "$GITHUB_OUTPUT"
+          fi
           echo "pull_request_url=$PR_URL" >> "$GITHUB_OUTPUT"
-          echo "Created model update PR: $PR_URL"
-
+          echo "Model promotion PR ready: $PR_URL"
 
       # ======================================================
       # STEP 10: GENERATE EXECUTION DATE
@@ -397,8 +815,29 @@ jobs:
       # Email failure does not overwrite training results.
       # ======================================================
 
-      - name: 📧 Send Assistant ML Email Report
+      - name: 🛡️ Prevent duplicate daily report emails
+        id: email_guard
         if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPORT_DATE: ${{ steps.date_step.outputs.today_date }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARTIFACT_NAME="ml-daily-report-sent-$REPORT_DATE"
+          EXISTING=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" \
+            --jq "[.artifacts[] | select(.name == \"$ARTIFACT_NAME\" and .expired == false)] | length")
+          if [ "$EXISTING" -gt 0 ]; then
+            echo "send_email=false" >> "$GITHUB_OUTPUT"
+            echo "Daily report for $REPORT_DATE was already sent; duplicate email suppressed."
+          else
+            echo "send_email=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 📧 Send Assistant ML Email Report
+        id: daily_email
+        if: always() && steps.email_guard.outputs.send_email == 'true'
         continue-on-error: true
         uses: dawidd6/action-send-mail@v3
         with:
@@ -445,6 +884,21 @@ jobs:
                 <th align="left">Accuracy</th>
                 <td>${{ steps.metrics.outputs.accuracy }}</td>
               </tr>
+              <tr><th align="left">Macro F1</th><td>${{ steps.metrics.outputs.macro_f1 }}</td></tr>
+              <tr><th align="left">Class imbalance ratio (max/min)</th><td>${{ steps.metrics.outputs.class_imbalance_ratio }}</td></tr>
+
+              <tr><th align="left">Candidate Model ID</th><td>${{ steps.metrics.outputs.model_id }}</td></tr>
+              <tr><th align="left">Candidate Artifact SHA-256</th><td>${{ steps.metrics.outputs.artifact_sha256 }}</td></tr>
+              <tr><th align="left">Latest Merged Model ID</th><td>${{ env.LATEST_MERGED_MODEL_ID }}</td></tr>
+              <tr><th align="left">Latest Model PR</th><td>${{ env.LATEST_MODEL_PR_URL }}</td></tr>
+              <tr><th align="left">Latest Model Merge Commit</th><td>${{ env.LATEST_MODEL_MERGE_SHA }}</td></tr>
+              <tr><th align="left">Production App Version</th><td>${{ env.DEPLOYED_VERSION }}</td></tr>
+              <tr><th align="left">Production Model ID</th><td>${{ env.DEPLOYED_MODEL_ID }}</td></tr>
+              <tr><th align="left">Production Deployed Commit</th><td>${{ env.DEPLOYED_COMMIT }}</td></tr>
+              <tr><th align="left">Production Model Loaded</th><td>${{ env.DEPLOYED_MODEL_LOADED }}</td></tr>
+              <tr><th align="left">Production Model Classes</th><td>${{ env.DEPLOYED_MODEL_CLASSES }}</td></tr>
+              <tr><th align="left">Production Health HTTP</th><td>${{ env.PRODUCTION_HEALTH_HTTP }}</td></tr>
+              <tr><th align="left">Release Tag Status</th><td>${{ env.RELEASE_TAG_STATUS }}</td></tr>
 
               <tr>
                 <th align="left">Model Artifact Verified</th>
@@ -458,16 +912,22 @@ jobs:
 
               <tr>
                 <th align="left">Pull Request</th>
-                <td>${{ steps.deploy_step.outputs.pull_request_url || 'N/A' }}</td>
+                <td>${{ steps.deploy_step.outputs.pull_request_url || steps.baseline.outputs.existing_pr_url || 'N/A' }}</td>
               </tr>
 
             </table>
 
-            <p>Only human-reviewed actual_intent labels from the five approved intents are eligible.</p>
+            <p>Only audit-complete human-reviewed labels from the Assistant-Service registered intent catalogue are eligible. Classes are trained dynamically when they meet the per-class evidence threshold.</p>
 
-            <p>Insufficient data or a quality rejection is an expected skipped training run. The existing model is not replaced.</p>
+            <p>Insufficient classes/data or a quality rejection is an expected skipped run. The previous artifact remains unchanged. The per-class eligibility report is attached below.</p>
+            ${{ steps.report.outputs.class_table }}
 
-            <p>A pull request is not a production deployment. Review and merge are required before Assistant-Service main changes.</p>
+            ${{ steps.report.outputs.metrics_table }}
+
+            <h3>New reviewed examples since previous run</h3>
+            ${{ steps.report.outputs.delta_table }}
+
+            <p>Only exact model-artifact and manifest PRs from the trusted ml-model branch may request auto-merge after dedicated CI, manifest, class-registry and SHA-256 checks. Pipeline source-code PRs remain manual-review only. If a model PR is already open, this run avoids creating a duplicate. A model PR merge does not deploy production; an immutable application release tag is still required.</p>
 
             <p>
               <a href="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}">
@@ -491,13 +951,27 @@ jobs:
       # Any other failure marks the job as failed.
       # ======================================================
 
+      - name: 🧾 Record successful daily report email
+        if: steps.daily_email.outcome == 'success' && steps.email_guard.outputs.send_email == 'true'
+        run: |
+          printf 'Daily report sent for %s\\n' "${{ steps.date_step.outputs.today_date }}" > daily-report-email-sent.txt
+
+      - name: 📦 Archive daily email idempotency marker
+        if: steps.daily_email.outcome == 'success' && steps.email_guard.outputs.send_email == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ml-daily-report-sent-${{ steps.date_step.outputs.today_date }}
+          path: daily-report-email-sent.txt
+          if-no-files-found: error
+          retention-days: 90
+
       - name: 🚦 Final Training Status
         if: always()
         shell: bash
         run: |
           STATUS="${{ steps.metrics.outputs.training_status }}"
 
-          if [ "$STATUS" = "INSUFFICIENT_DATA" ] || [ "$STATUS" = "QUALITY_REJECTED" ]; then
+          if [ "$STATUS" = "INSUFFICIENT_DATA" ] || [ "$STATUS" = "INSUFFICIENT_ELIGIBLE_CLASSES" ] || [ "$STATUS" = "QUALITY_REJECTED" ] || [ "$STATUS" = "NO_NEW_REVIEWED_DATA" ] || [ "$STATUS" = "MODEL_PR_ALREADY_OPEN" ]; then
             echo "Training was safely skipped by a data/quality gate. Existing model remains unchanged."
             exit 0
           fi
@@ -512,4 +986,4 @@ jobs:
             exit 1
           fi
 
-          echo "Five-intent model trained and artifact verified."
+          echo "Dynamic registered-intent model trained and artifact/manifest verified."
