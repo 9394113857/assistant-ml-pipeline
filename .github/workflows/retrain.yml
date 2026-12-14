@@ -330,7 +330,7 @@ jobs:
           LATEST_MODEL_MAIN_SHA=$(git -C assistant-service-baseline rev-parse HEAD)
           LATEST_MODEL_PR_URL="unavailable"
           LATEST_MODEL_MERGE_SHA="unavailable"
-          PR_JSON=$(gh api "repos/$REPO/pulls?state=closed&per_page=100" --jq ".[] | select(.merged_at != null and (.head.ref | startswith(\"ml-model/$CURRENT_MODEL_ID-\")))" | head -n 1 || true)
+          PR_JSON=$(gh api "repos/$REPO/pulls?state=closed&per_page=100" --jq ".[] | select(.merged_at != null and (.head.ref | startswith(\"ml-model/$CURRENT_MODEL_ID\")))" | head -n 1 || true)
           if [ -z "$PR_JSON" ]; then PR_JSON='{}'; fi
           LATEST_MODEL_PR_URL=$(printf '%s' "$PR_JSON" | jq -r '.html_url // "unavailable"')
           LATEST_MODEL_MERGE_SHA=$(printf '%s' "$PR_JSON" | jq -r '.merge_commit_sha // "unavailable"')
