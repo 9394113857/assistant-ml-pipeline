@@ -39,6 +39,7 @@ SOURCE_MODEL_VERSION = "all_audit_complete_reviewed_versions"
 MODEL_PATH = "models/assistant_intent_model.pkl"
 MANIFEST_PATH = "models/model_manifest.json"
 PRODUCTION_MODEL_PATH = os.getenv("PRODUCTION_MODEL_PATH", "")
+PRODUCTION_MODEL_MANIFEST_PATH = os.getenv("PRODUCTION_MODEL_MANIFEST_PATH", "")
 MODEL_ID = os.getenv("MODEL_ID", "model-local")
 TRAINING_RUN_ID = os.getenv("GITHUB_RUN_ID", "local")
 TRAINING_COMMIT = os.getenv("GITHUB_SHA", "local")
@@ -298,10 +299,21 @@ def main():
     baseline_metrics = {"available": False, "comparison_classes": [], "macro_f1": None}
     if PRODUCTION_MODEL_PATH and os.path.isfile(PRODUCTION_MODEL_PATH):
         try:
+            if PRODUCTION_MODEL_MANIFEST_PATH and os.path.isfile(PRODUCTION_MODEL_MANIFEST_PATH):
+                with open(PRODUCTION_MODEL_MANIFEST_PATH, encoding="utf-8") as manifest_file:
+                    production_manifest = json.load(manifest_file)
+                expected_baseline_hash = production_manifest.get("artifact", {}).get("sha256")
+                if not expected_baseline_hash or sha256_file(PRODUCTION_MODEL_PATH) != expected_baseline_hash:
+                    raise ValueError("Production baseline artifact does not match its manifest SHA-256.")
+            else:
+                production_manifest = None
+
             baseline = joblib.load(PRODUCTION_MODEL_PATH)
             baseline_classes = getattr(baseline, "classes_", None)
             if baseline_classes is None:
                 baseline_classes = baseline.named_steps["classifier"].classes_
+            if production_manifest is not None and set(production_manifest.get("classes", [])) != set(str(x) for x in baseline_classes):
+                raise ValueError("Production baseline classes do not match its manifest.")
             comparison_classes = sorted(set(str(x) for x in baseline_classes) & set(eligible_classes))
             if len(comparison_classes) >= 2:
                 mask = y_test.isin(comparison_classes)
