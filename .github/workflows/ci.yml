@@ -25,6 +25,10 @@ jobs:
       - name: 📥 Checkout Repository
         uses: actions/checkout@v4
 
+      - name: 🧾 Validate all GitHub Actions workflow YAML files
+        run: |
+          ruby -e 'require "yaml"; Dir.glob(".github/workflows/*.yml").each { |file| YAML.load_file(file, aliases: true); puts "Validated #{file}" }'
+
       - name: 🐍 Setup Python 3.11
         uses: actions/setup-python@v5
         with:
