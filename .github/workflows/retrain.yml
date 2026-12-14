@@ -44,6 +44,7 @@ on:
 permissions:
   contents: read
   pull-requests: read
+  actions: read
 
 
 # ============================================================
@@ -149,6 +150,31 @@ jobs:
       - name: 📥 Checkout ML Repository
         uses: actions/checkout@v4
 
+      - name: 📚 Download previous privacy-safe training snapshot
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          PREVIOUS_RUN_ID=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/retrain.yml/runs?branch=main&per_page=100" \
+            --jq '.workflow_runs[] | select(.conclusion == "success") | .id' | head -n 1 || true)
+          if [ -n "$PREVIOUS_RUN_ID" ]; then
+            mkdir -p previous-snapshot
+            if gh run download "$PREVIOUS_RUN_ID" --repo "$GITHUB_REPOSITORY" --name ml-training-snapshot --dir previous-snapshot; then
+              echo "previous_run_id=$PREVIOUS_RUN_ID" >> "$GITHUB_OUTPUT"
+              echo "previous_snapshot=available" >> "$GITHUB_OUTPUT"
+            else
+              echo "previous_run_id=$PREVIOUS_RUN_ID" >> "$GITHUB_OUTPUT"
+              echo "previous_snapshot=unavailable" >> "$GITHUB_OUTPUT"
+              echo "::notice::Previous successful run has no retained training snapshot."
+            fi
+          else
+            echo "previous_run_id=none" >> "$GITHUB_OUTPUT"
+            echo "previous_snapshot=unavailable" >> "$GITHUB_OUTPUT"
+          fi
+
+
 
       # ======================================================
       # STEP 2: SETUP PYTHON 3.11
@@ -222,6 +248,8 @@ jobs:
             exit 1
           fi
           git clone --depth 1 "https://x-access-token:${TOKEN}@github.com/${REPO}.git" assistant-service-baseline
+          git -C assistant-service-baseline fetch --tags --force
+          export GH_TOKEN="$TOKEN"
           mkdir -p models
           MODEL_NUMBER=0
           if [ -f assistant-service-baseline/models/model_manifest.json ]; then
@@ -240,9 +268,58 @@ jobs:
             echo "PRODUCTION_MODEL_PATH=" >> "$GITHUB_ENV"
             echo "No prior production artifact found; baseline comparison will be reported unavailable."
           fi
-          echo "MODEL_ID=$MODEL_ID" >> "$GITHUB_ENV"
+          LATEST_MERGED_MODEL_ID="$MODEL_ID"
+          LATEST_MODEL_MAIN_SHA=$(git -C assistant-service-baseline rev-parse HEAD)
+          LATEST_MODEL_PR_URL="unavailable"
+          LATEST_MODEL_MERGE_SHA="unavailable"
+          PR_JSON=$(gh api "repos/$REPO/pulls?state=closed&per_page=100" --jq 'map(select(.merged_at != null and (.head.ref | startswith("ml-model/"))))[0] // {}' || echo '{}')
+          LATEST_MODEL_PR_URL=$(printf '%s' "$PR_JSON" | jq -r '.html_url // "unavailable"')
+          LATEST_MODEL_MERGE_SHA=$(printf '%s' "$PR_JSON" | jq -r '.merge_commit_sha // "unavailable"')
+          mapfile -t MODEL_RELEASE_TAGS < <(
+            while IFS= read -r tag; do
+              manifest=$(git -C assistant-service-baseline show "$tag:models/model_manifest.json" 2>/dev/null || true)
+              if [ -n "$manifest" ] && [ "$(printf '%s' "$manifest" | jq -r '.model_id // empty')" = "$LATEST_MERGED_MODEL_ID" ]; then
+                printf '%s\n' "$tag"
+              fi
+            done < <(git -C assistant-service-baseline tag --list 'v*' --sort=-version:refname)
+          )
+          if [ "${#MODEL_RELEASE_TAGS[@]}" -eq 0 ]; then
+            RELEASE_TAG_STATUS="RELEASE_TAG_REQUIRED"
+          elif [ "${#MODEL_RELEASE_TAGS[@]}" -eq 1 ]; then
+            RELEASE_TAG_STATUS="TAG_AVAILABLE:${MODEL_RELEASE_TAGS[0]}"
+          else
+            RELEASE_TAG_STATUS="MULTIPLE_TAGS_SELECT_EXPLICITLY:${MODEL_RELEASE_TAGS[*]}"
+          fi
+
+          HEALTH_CODE=$(curl --silent --show-error --output /tmp/assistant-health.json --write-out "%{http_code}" --max-time 20 "https://assistant-service-g24j.onrender.com/" || true)
+          if [ "$HEALTH_CODE" = "200" ]; then
+            DEPLOYED_MODEL_ID=$(jq -r '.build.model_id // "unavailable"' /tmp/assistant-health.json)
+            DEPLOYED_COMMIT=$(jq -r '.build.commit // "unavailable"' /tmp/assistant-health.json)
+            DEPLOYED_VERSION=$(jq -r '.build.version // "unavailable"' /tmp/assistant-health.json)
+            DEPLOYED_MODEL_LOADED=$(jq -r '.build.model_loaded // "not-reported"' /tmp/assistant-health.json)
+          else
+            DEPLOYED_MODEL_ID="unavailable"
+            DEPLOYED_COMMIT="unavailable"
+            DEPLOYED_VERSION="unavailable"
+            DEPLOYED_MODEL_LOADED="unavailable"
+          fi
+
+          {
+            echo "MODEL_ID=$MODEL_ID"
+            echo "LATEST_MERGED_MODEL_ID=$LATEST_MERGED_MODEL_ID"
+            echo "LATEST_MODEL_MAIN_SHA=$LATEST_MODEL_MAIN_SHA"
+            echo "LATEST_MODEL_PR_URL=$LATEST_MODEL_PR_URL"
+            echo "LATEST_MODEL_MERGE_SHA=$LATEST_MODEL_MERGE_SHA"
+            echo "RELEASE_TAG_STATUS=$RELEASE_TAG_STATUS"
+            echo "DEPLOYED_MODEL_ID=$DEPLOYED_MODEL_ID"
+            echo "DEPLOYED_COMMIT=$DEPLOYED_COMMIT"
+            echo "DEPLOYED_VERSION=$DEPLOYED_VERSION"
+            echo "DEPLOYED_MODEL_LOADED=$DEPLOYED_MODEL_LOADED"
+          } >> "$GITHUB_ENV"
           echo "model_id=$MODEL_ID" >> "$GITHUB_OUTPUT"
           echo "Next immutable model identity: $MODEL_ID"
+          echo "Latest merged model: $LATEST_MERGED_MODEL_ID; release status: $RELEASE_TAG_STATUS"
+          echo "Production health: version=$DEPLOYED_VERSION model=$DEPLOYED_MODEL_ID commit=$DEPLOYED_COMMIT"
 
       # ======================================================
       # STEP 7: TRAIN ALL ELIGIBLE REGISTERED INTENTS
@@ -326,17 +403,20 @@ jobs:
       # models/assistant_intent_model.pkl
       # ======================================================
 
-      - name: 📊 Build dynamic per-class email report
+      - name: 📊 Build dynamic per-class email and day-over-day report
         id: report
         if: always()
         env:
           ELIGIBILITY_JSON: ${{ steps.metrics.outputs.eligibility_json }}
+          PREVIOUS_RUN_ID: ${{ steps.previous.outputs.previous_run_id }}
+          PREVIOUS_SNAPSHOT_STATUS: ${{ steps.previous.outputs.previous_snapshot }}
         shell: bash
         run: |
           python - <<'PY'
           import html
           import json
           import os
+          from pathlib import Path
 
           try:
               report = json.loads(os.environ.get("ELIGIBILITY_JSON") or "{}")
@@ -371,7 +451,7 @@ jobs:
               conflicts=report.get("conflicting_label_rows", 0),
               duplicates=report.get("duplicate_rows_removed", 0),
           )
-          table = (
+          class_table = (
               summary
               + "<table border='1' cellpadding='6' cellspacing='0'>"
               + "<tr><th>Registered intent</th><th>Reviewed unique examples</th>"
@@ -379,10 +459,55 @@ jobs:
               + "".join(rows)
               + "</table>"
           )
+
+          previous_path = Path("previous-snapshot/training_snapshot.json")
+          previous = {}
+          if previous_path.is_file():
+              previous = json.loads(previous_path.read_text(encoding="utf-8"))
+          current_counts = report.get("unique_messages_per_intent", {})
+          previous_counts = previous.get("reviewed_unique_examples_per_intent", {})
+          delta_rows = []
+          for intent in sorted(set(current_counts) | set(previous_counts)):
+              current = int(current_counts.get(intent, 0))
+              prior = int(previous_counts.get(intent, 0))
+              delta = current - prior
+              delta_rows.append(
+                  "<tr>"
+                  f"<td>{html.escape(intent)}</td><td>{prior}</td>"
+                  f"<td>{current}</td><td>{delta:+d}</td></tr>"
+              )
+          if previous:
+              delta_summary = (
+                  f"<p>Compared with previous successful run "
+                  f"{html.escape(str(os.environ.get('PREVIOUS_RUN_ID', 'unknown')))} "
+                  f"({html.escape(str(previous.get('captured_at_utc', 'unknown')))}): "
+                  f"{max(0, int(report.get('training_rows_for_eligible_classes', 0)) - int(previous.get('rows_fetched', 0)))} "
+                  "net eligible reviewed rows versus previous fetched-row baseline.</p>"
+              )
+          else:
+              delta_summary = "<p>Previous snapshot unavailable; per-class growth comparison starts with this run.</p>"
+          delta_table = (
+              delta_summary
+              + "<table border='1' cellpadding='6' cellspacing='0'>"
+              + "<tr><th>Intent</th><th>Previous reviewed unique</th>"
+              + "<th>Current reviewed unique</th><th>Change</th></tr>"
+              + "".join(delta_rows)
+              + "</table>"
+          )
           delimiter = "CLASS_REPORT_" + os.environ.get("GITHUB_RUN_ID", "local")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              output.write(f"class_table<<{delimiter}\n{table}\n{delimiter}\n")
+              output.write(f"class_table<<{delimiter}\\n{class_table}\\n{delimiter}\\n")
+              output.write(f"delta_table<<{delimiter}_DELTA\\n{delta_table}\\n{delimiter}_DELTA\\n")
           PY
+
+      - name: 📦 Archive privacy-safe training snapshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ml-training-snapshot
+          path: reports/training_snapshot.json
+          if-no-files-found: ignore
+          retention-days: 90
 
       - name: 🔎 Verify Dynamic Model Artifact and Manifest
         id: check_model
@@ -579,6 +704,9 @@ jobs:
 
             <p>Insufficient classes/data or a quality rejection is an expected skipped run. The previous artifact remains unchanged. The per-class eligibility report is attached below.</p>
             ${{ steps.report.outputs.class_table }}
+
+<h3>New reviewed examples since previous run</h3>
+${{ steps.report.outputs.delta_table }}
 
             <p>A pull request is not a production deployment. Review and merge are required before Assistant-Service main changes.</p>
 
