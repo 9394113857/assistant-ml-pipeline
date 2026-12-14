@@ -827,7 +827,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ARTIFACT_NAME="ml-daily-report-sent-$REPORT_DATE"
+          ARTIFACT_NAME="ml-daily-report-sent-$REPORT_KEY"
           EXISTING=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" \
             --jq "[.artifacts[] | select(.name == \"$ARTIFACT_NAME\" and .expired == false)] | length")
           if [ "$EXISTING" -gt 0 ]; then
