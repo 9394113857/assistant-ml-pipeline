@@ -686,7 +686,8 @@ jobs:
 
           MAIN_MODEL_ID=$(jq -r '.model_id // "ml_five_intent_v1"' models/model_manifest.json 2>/dev/null || echo "ml_five_intent_v1")
           if [[ "$MAIN_MODEL_ID" =~ ^model-([0-9]+)$ ]] && [[ "$MODEL_ID" =~ ^model-([0-9]+)$ ]]; then
-            MAIN_MODEL_NUMBER=$((10#${BASH_REMATCH[1]}))
+            MAIN_MODEL_NUMBER=0
+            CANDIDATE_MODEL_NUMBER=0
             if [[ "$MAIN_MODEL_ID" =~ ^model-([0-9]+)$ ]]; then
               MAIN_MODEL_NUMBER=$((10#${BASH_REMATCH[1]}))
             fi
