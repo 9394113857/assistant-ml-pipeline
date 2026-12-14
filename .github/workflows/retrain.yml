@@ -662,42 +662,67 @@ jobs:
       # This is not an automatic production deployment.
       # ======================================================
 
-      - name: 📤 Create Assistant-Service Model Promotion Pull Request
+      - name: 📤 Create or Update Assistant-Service Model Promotion Pull Request
         id: deploy_step
-        if: steps.check_model.outputs.model_exists == 'true' && steps.baseline.outputs.existing_pr_url == ''
+        if: steps.check_model.outputs.model_exists == 'true'
         env:
           TOKEN: ${{ secrets.ASSISTANT_REPO_TOKEN }}
           REPO: ${{ secrets.ASSISTANT_REPO_NAME }}
           MODEL_ID: ${{ steps.metrics.outputs.model_id }}
+          EXISTING_PR_URL: ${{ steps.baseline.outputs.existing_pr_url }}
+          EXISTING_PR_BRANCH: ${{ steps.baseline.outputs.existing_pr_branch }}
           TRAINING_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         shell: bash
         run: |
           set -euo pipefail
-          BRANCH="ml-model/${MODEL_ID}-${GITHUB_RUN_ID}"
           git clone "https://x-access-token:${TOKEN}@github.com/${REPO}.git" target_repo
           cd target_repo
-          if [ -s models/assistant_intent_model.pkl ] &&
-             cmp -s models/assistant_intent_model.pkl "../models/assistant_intent_model.pkl"; then
-            echo "deployment_status=unchanged_artifact" >> "$GITHUB_OUTPUT"
-            echo "The candidate artifact is byte-identical to the current production artifact; duplicate promotion skipped."
+          git fetch origin main
+          git checkout main
+
+          MAIN_MODEL_ID=$(jq -r '.model_id // "ml_five_intent_v1"' models/model_manifest.json 2>/dev/null || echo "ml_five_intent_v1")
+          if [ "$MAIN_MODEL_ID" = "$MODEL_ID" ]; then
+            echo "deployment_status=already_promoted" >> "$GITHUB_OUTPUT"
+            echo "The model identity has already reached Assistant-Service main; duplicate PR creation skipped."
             exit 0
           fi
-          git checkout -b "$BRANCH"
+
+          if [ -n "$EXISTING_PR_BRANCH" ]; then
+            if git fetch origin "$EXISTING_PR_BRANCH"; then
+              BRANCH="$EXISTING_PR_BRANCH"
+              git checkout -B "$BRANCH" FETCH_HEAD
+              echo "Updating existing model promotion branch $BRANCH."
+            else
+              BRANCH="ml-model/${MODEL_ID}-${GITHUB_RUN_ID}"
+              git checkout -b "$BRANCH" main
+              echo "Existing PR branch was unavailable; preparing a new branch after main was checked."
+            fi
+          else
+            BRANCH="ml-model/${MODEL_ID}-${GITHUB_RUN_ID}"
+            git checkout -b "$BRANCH" main
+          fi
+
           mkdir -p models
           cp "../models/assistant_intent_model.pkl" models/assistant_intent_model.pkl
           cp "../models/model_manifest.json" models/model_manifest.json
           git config user.name "Assistant ML Bot"
           git config user.email "ml-bot@example.com"
           git add models/assistant_intent_model.pkl models/model_manifest.json
+
+          if git diff --cached --quiet; then
+            echo "deployment_status=existing_pr_unchanged" >> "$GITHUB_OUTPUT"
+            echo "pull_request_url=${EXISTING_PR_URL:-}" >> "$GITHUB_OUTPUT"
+            echo "Candidate artifact and manifest are unchanged; no duplicate commit created."
+            exit 0
+          fi
+
           git commit -m "Promote dynamic assistant model ${MODEL_ID}"
           git push --set-upstream origin "$BRANCH"
           export GH_TOKEN="$TOKEN"
           CLASS_LIST=$(jq -r '.classes | join(", ")' models/model_manifest.json)
           METRICS=$(jq -c '.metrics' models/model_manifest.json)
-          PR_URL=$(gh pr create --repo "$REPO" --base main --head "$BRANCH" \
-            --title "🧠 Promote Assistant ML model ${MODEL_ID}" \
-            --body "Automated model-only promotion from assistant-ml-pipeline.
-          
+          PR_BODY="Automated model-only promotion from assistant-ml-pipeline.
+
           - Model identity: ${MODEL_ID}
           - Classes: ${CLASS_LIST}
           - Metrics: ${METRICS}
@@ -705,11 +730,20 @@ jobs:
           - Training run: ${TRAINING_RUN_URL}
           - Source commit: ${GITHUB_SHA}
           - Changes are limited to the model artifact and its manifest.
-          - Assistant-Service CI validates the artifact and exact changed-file allowlist before requesting auto-merge.
-          - This merge does not deploy production; a separate release tag and controlled deployment are required.")
-          echo "deployment_status=pull_request_created" >> "$GITHUB_OUTPUT"
+          - Assistant-Service CI validates trusted training provenance, class registry, quality metrics, exact changed-file allowlist and artifact SHA-256 before requesting auto-merge.
+          - This merge does not deploy production; a separate immutable release tag and controlled deployment are required."
+
+          if [ -n "$EXISTING_PR_URL" ]; then
+            PR_URL="$EXISTING_PR_URL"
+            gh pr edit "$PR_URL" --repo "$REPO" --title "🧠 Promote Assistant ML model ${MODEL_ID}" --body "$PR_BODY"
+            echo "deployment_status=existing_pull_request_updated" >> "$GITHUB_OUTPUT"
+          else
+            PR_URL=$(gh pr create --repo "$REPO" --base main --head "$BRANCH" \
+              --title "🧠 Promote Assistant ML model ${MODEL_ID}" --body "$PR_BODY")
+            echo "deployment_status=pull_request_created" >> "$GITHUB_OUTPUT"
+          fi
           echo "pull_request_url=$PR_URL" >> "$GITHUB_OUTPUT"
-          echo "Created model promotion PR: $PR_URL"
+          echo "Model promotion PR ready: $PR_URL"
 
       # ======================================================
       # STEP 10: GENERATE EXECUTION DATE
