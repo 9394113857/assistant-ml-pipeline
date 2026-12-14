@@ -818,6 +818,7 @@ jobs:
       - name: 🛡️ Prevent duplicate daily report emails
         id: email_guard
         if: always()
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           REPORT_DATE: ${{ steps.date_step.outputs.today_date }}
