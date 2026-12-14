@@ -207,7 +207,46 @@ jobs:
 
 
       # ======================================================
-      # STEP 6: TRAIN FIVE-INTENT ASSISTANT MODEL
+      # STEP 6: RESOLVE THE NEXT MODEL ID AND PRODUCTION BASELINE
+      # ======================================================
+      - name: 🧾 Prepare model identity and production baseline
+        id: baseline
+        env:
+          TOKEN: ${{ secrets.ASSISTANT_REPO_TOKEN }}
+          REPO: ${{ secrets.ASSISTANT_REPO_NAME }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${TOKEN:-}" ] || [ -z "${REPO:-}" ]; then
+            echo "::error::ASSISTANT_REPO_TOKEN or ASSISTANT_REPO_NAME is missing."
+            exit 1
+          fi
+          git clone --depth 1 "https://x-access-token:${TOKEN}@github.com/${REPO}.git" assistant-service-baseline
+          mkdir -p models
+          MODEL_NUMBER=0
+          if [ -f assistant-service-baseline/models/model_manifest.json ]; then
+            CURRENT_ID=$(jq -r '.model_id // empty' assistant-service-baseline/models/model_manifest.json)
+            if [[ "${CURRENT_ID:-}" =~ ^model-([0-9]+)$ ]]; then
+              MODEL_NUMBER=$((10#${BASH_REMATCH[1]}))
+            fi
+          fi
+          NEXT_NUMBER=$((MODEL_NUMBER + 1))
+          MODEL_ID=$(printf 'model-%04d' "$NEXT_NUMBER")
+          if [ -s assistant-service-baseline/models/assistant_intent_model.pkl ]; then
+            cp assistant-service-baseline/models/assistant_intent_model.pkl models/production_model.pkl
+            echo "PRODUCTION_MODEL_PATH=models/production_model.pkl" >> "$GITHUB_ENV"
+            echo "Existing production model copied for candidate-vs-production evaluation."
+          else
+            echo "PRODUCTION_MODEL_PATH=" >> "$GITHUB_ENV"
+            echo "No prior production artifact found; baseline comparison will be reported unavailable."
+          fi
+          echo "MODEL_ID=$MODEL_ID" >> "$GITHUB_ENV"
+          echo "model_id=$MODEL_ID" >> "$GITHUB_OUTPUT"
+          echo "Next immutable model identity: $MODEL_ID"
+
+      # ======================================================
+      # STEP 7: TRAIN ALL ELIGIBLE REGISTERED INTENTS
+
       # ======================================================
       # Executes train.py.
       #
@@ -222,12 +261,14 @@ jobs:
       # Training failures are evaluated in the final step.
       # ======================================================
 
-      - name: 🚀 Train Five-Intent Assistant Model
+      - name: 🚀 Train Eligible Registered Intent Classes
         id: train_step
         continue-on-error: true
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           PYTHONUNBUFFERED: "1"
+          MODEL_ID: ${{ steps.baseline.outputs.model_id }}
+          PRODUCTION_MODEL_PATH: ${{ env.PRODUCTION_MODEL_PATH }}
         shell: bash
         run: |
           set -o pipefail
@@ -255,11 +296,22 @@ jobs:
           ACCURACY=$(grep '^MODEL_ACCURACY=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
           STATUS=$(grep '^TRAINING_STATUS=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
           SAVED=$(grep '^MODEL_SAVED=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
+          MODEL_ID=$(grep '^MODEL_ID=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
+          ARTIFACT_SHA256=$(grep '^ARTIFACT_SHA256=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
+          ELIGIBILITY_JSON=$(grep '^ELIGIBILITY_REPORT_JSON=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2- || true)
 
           echo "rows=${ROWS:-N/A}" >> "$GITHUB_OUTPUT"
           echo "accuracy=${ACCURACY:-N/A}" >> "$GITHUB_OUTPUT"
           echo "training_status=${STATUS:-FAILED}" >> "$GITHUB_OUTPUT"
           echo "model_saved=${SAVED:-false}" >> "$GITHUB_OUTPUT"
+          echo "model_id=${MODEL_ID:-${{ steps.baseline.outputs.model_id }}}" >> "$GITHUB_OUTPUT"
+          echo "artifact_sha256=${ARTIFACT_SHA256:-N/A}" >> "$GITHUB_OUTPUT"
+          DELIMITER="ELIGIBILITY_${GITHUB_RUN_ID}"
+          {
+            echo "eligibility_json<<$DELIMITER"
+            echo "${ELIGIBILITY_JSON:-{}}"
+            echo "$DELIMITER"
+          } >> "$GITHUB_OUTPUT"
 
 
       # ======================================================
@@ -274,19 +326,33 @@ jobs:
       # models/assistant_intent_model.pkl
       # ======================================================
 
-      - name: 🔎 Verify Newly Trained Model
+      - name: 🔎 Verify Dynamic Model Artifact and Manifest
         id: check_model
         if: always()
         shell: bash
         run: |
-          if [ "${{ steps.train_step.outcome }}" = "success" ] && \
-             [ "${{ steps.metrics.outputs.model_saved }}" = "true" ] && \
-             [ -s "models/assistant_intent_model.pkl" ]; then
+          if [ "${{ steps.train_step.outcome }}" = "success" ] &&
+             [ "${{ steps.metrics.outputs.model_saved }}" = "true" ] &&
+             [ -s "models/assistant_intent_model.pkl" ] &&
+             [ -s "models/model_manifest.json" ]; then
+            python - <<'PY'
+            import hashlib, json
+            from pathlib import Path
+            manifest = json.loads(Path("models/model_manifest.json").read_text())
+            artifact = Path("models/assistant_intent_model.pkl")
+            digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+            if manifest.get("model_id") != "${{ steps.metrics.outputs.model_id }}":
+                raise SystemExit("Manifest model identity does not match training output.")
+            if manifest.get("artifact", {}).get("sha256") != digest:
+                raise SystemExit("Manifest artifact SHA-256 does not match the model.")
+            if len(manifest.get("classes", [])) < 2:
+                raise SystemExit("A promoted model must contain at least two classes.")
+            print("Dynamic model artifact and manifest verified.")
+            PY
             echo "model_exists=true" >> "$GITHUB_OUTPUT"
-            echo "Five-intent model artifact verified."
           else
             echo "model_exists=false" >> "$GITHUB_OUTPUT"
-            echo "No validated model artifact is available."
+            echo "No validated model artifact/manifest is available."
           fi
 
 
@@ -306,66 +372,54 @@ jobs:
       # This is not an automatic production deployment.
       # ======================================================
 
-      - name: 📤 Create Assistant-Service Model Update Pull Request
+      - name: 📤 Create Assistant-Service Model Promotion Pull Request
         id: deploy_step
         if: steps.check_model.outputs.model_exists == 'true'
         env:
           TOKEN: ${{ secrets.ASSISTANT_REPO_TOKEN }}
           REPO: ${{ secrets.ASSISTANT_REPO_NAME }}
+          MODEL_ID: ${{ steps.metrics.outputs.model_id }}
+          TRAINING_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         shell: bash
         run: |
           set -euo pipefail
-
-          if [ -z "$TOKEN" ] || [ -z "$REPO" ]; then
-            echo "::error::ASSISTANT_REPO_TOKEN or ASSISTANT_REPO_NAME is missing."
-            exit 1
-          fi
-
-          BRANCH="ml-model/five-intent-${GITHUB_RUN_ID}"
-
+          BRANCH="ml-model/${MODEL_ID}-${GITHUB_RUN_ID}"
           git clone "https://x-access-token:${TOKEN}@github.com/${REPO}.git" target_repo
-
           cd target_repo
-
-          git checkout -b "$BRANCH"
-
-          mkdir -p models
-
-          cp "../models/assistant_intent_model.pkl" models/assistant_intent_model.pkl
-
-          git config user.name "Assistant ML Bot"
-          git config user.email "ml-bot@example.com"
-
-          git add models/assistant_intent_model.pkl
-
-          if git diff --cached --quiet; then
-            echo "deployment_status=no_changes" >> "$GITHUB_OUTPUT"
-            echo "The validated model is identical to the current Assistant-Service artifact."
+          if [ -s models/assistant_intent_model.pkl ] &&
+             cmp -s models/assistant_intent_model.pkl "../models/assistant_intent_model.pkl"; then
+            echo "deployment_status=unchanged_artifact" >> "$GITHUB_OUTPUT"
+            echo "The candidate artifact is byte-identical to the current production artifact; duplicate promotion skipped."
             exit 0
           fi
-
-          git commit -m "Update validated five-intent assistant model"
-
+          git checkout -b "$BRANCH"
+          mkdir -p models
+          cp "../models/assistant_intent_model.pkl" models/assistant_intent_model.pkl
+          cp "../models/model_manifest.json" models/model_manifest.json
+          git config user.name "Assistant ML Bot"
+          git config user.email "ml-bot@example.com"
+          git add models/assistant_intent_model.pkl models/model_manifest.json
+          git commit -m "Promote dynamic assistant model ${MODEL_ID}"
           git push --set-upstream origin "$BRANCH"
-
           export GH_TOKEN="$TOKEN"
-
-          PR_URL=$(gh pr create \
-            --repo "$REPO" \
-            --base main \
-            --head "$BRANCH" \
-            --title "Update validated five-intent assistant model" \
-            --body "Automated model artifact update from assistant-ml-pipeline.
-
-          - Scope: add_to_cart, view_cart, show_orders, track_order, cancel_order
-          - Training run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          - The model passed the configured data-quality and evaluation gates.
-          - This pull request requires review before it can reach main or production.")
-
+          CLASS_LIST=$(jq -r '.classes | join(", ")' models/model_manifest.json)
+          METRICS=$(jq -c '.metrics' models/model_manifest.json)
+          PR_URL=$(gh pr create --repo "$REPO" --base main --head "$BRANCH" \
+            --title "🧠 Promote Assistant ML model ${MODEL_ID}" \
+            --body "Automated model-only promotion from assistant-ml-pipeline.
+          
+          - Model identity: ${MODEL_ID}
+          - Classes: ${CLASS_LIST}
+          - Metrics: ${METRICS}
+          - Artifact SHA-256: $(jq -r '.artifact.sha256' models/model_manifest.json)
+          - Training run: ${TRAINING_RUN_URL}
+          - Source commit: ${GITHUB_SHA}
+          - Changes are limited to the model artifact and its manifest.
+          - Assistant-Service CI validates the artifact and exact changed-file allowlist before requesting auto-merge.
+          - This merge does not deploy production; a separate release tag and controlled deployment are required.")
           echo "deployment_status=pull_request_created" >> "$GITHUB_OUTPUT"
           echo "pull_request_url=$PR_URL" >> "$GITHUB_OUTPUT"
-          echo "Created model update PR: $PR_URL"
-
+          echo "Created model promotion PR: $PR_URL"
 
       # ======================================================
       # STEP 10: GENERATE EXECUTION DATE
@@ -463,9 +517,10 @@ jobs:
 
             </table>
 
-            <p>Only human-reviewed actual_intent labels from the five approved intents are eligible.</p>
+            <p>Only audit-complete human-reviewed labels from the Assistant-Service registered intent catalogue are eligible. Classes are trained dynamically when they meet the per-class evidence threshold.</p>
 
-            <p>Insufficient data or a quality rejection is an expected skipped training run. The existing model is not replaced.</p>
+            <p>Insufficient classes/data or a quality rejection is an expected skipped run. The previous artifact remains unchanged. The per-class eligibility report is attached below.</p>
+            <div>${{ steps.metrics.outputs.eligibility_json }}</div>
 
             <p>A pull request is not a production deployment. Review and merge are required before Assistant-Service main changes.</p>
 
@@ -497,7 +552,7 @@ jobs:
         run: |
           STATUS="${{ steps.metrics.outputs.training_status }}"
 
-          if [ "$STATUS" = "INSUFFICIENT_DATA" ] || [ "$STATUS" = "QUALITY_REJECTED" ]; then
+          if [ "$STATUS" = "INSUFFICIENT_DATA" ] || [ "$STATUS" = "INSUFFICIENT_ELIGIBLE_CLASSES" ] || [ "$STATUS" = "QUALITY_REJECTED" ]; then
             echo "Training was safely skipped by a data/quality gate. Existing model remains unchanged."
             exit 0
           fi
@@ -512,4 +567,4 @@ jobs:
             exit 1
           fi
 
-          echo "Five-intent model trained and artifact verified."
+          echo "Dynamic registered-intent model trained and artifact/manifest verified."
