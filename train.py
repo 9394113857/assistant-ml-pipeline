@@ -49,7 +49,7 @@ eligibility_report = {}
 
 
 def stop_training(message, status="FAILED"):
-    print("\\n" + "=" * 68)
+    print("\n" + "=" * 68)
     print(f"TRAINING STATUS: {status}")
     print(f"REASON: {message}")
     print("=" * 68)
@@ -93,7 +93,7 @@ def sha256_file(path):
 def main():
     global training_rows, model_accuracy, eligibility_report
 
-    print("\\n" + "=" * 68)
+    print("\n" + "=" * 68)
     print("ASSISTANT ML — DYNAMIC REGISTERED INTENT TRAINING")
     print("=" * 68)
     print(f"Registered intent classes: {len(SUPPORTED_INTENTS)}")
@@ -186,7 +186,7 @@ def main():
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             print(f"Previous snapshot could not be used for deduplication: {type(exc).__name__}: {exc}")
 
-    print("\\nDYNAMIC CLASS ELIGIBILITY")
+    print("\nDYNAMIC CLASS ELIGIBILITY")
     print(json.dumps(eligibility_report, indent=2, sort_keys=True))
     for intent, details in eligibility_report["class_report"].items():
         print(
@@ -262,7 +262,7 @@ def main():
     }
     model_accuracy = f"{accuracy:.4f}"
 
-    print("\\nMODEL EVALUATION")
+    print("\nMODEL EVALUATION")
     print(f"Accuracy: {accuracy:.4f}")
     print(f"Macro F1: {macro_f1:.4f}")
     print("Per-class metrics: " + json.dumps(per_class, sort_keys=True))
@@ -378,7 +378,7 @@ def main():
         }
         with open(MANIFEST_PATH, "w", encoding="utf-8") as output:
             json.dump(manifest, output, indent=2, sort_keys=True)
-            output.write("\\n")
+            output.write("\n")
         with open(MANIFEST_PATH, encoding="utf-8") as source:
             verified_manifest = json.load(source)
         if verified_manifest["artifact"]["sha256"] != sha256_file(MODEL_PATH):
@@ -389,7 +389,7 @@ def main():
     eligibility_report["trained_intent_classes"] = len(eligible_classes)
     eligibility_report["model_classes"] = eligible_classes
 
-    print("\\nFINAL TRAINING REPORT")
+    print("\nFINAL TRAINING REPORT")
     print(f"Training rows: {training_rows}")
     print(f"Intent categories: {len(eligible_classes)}")
     print(f"Eligible classes: {', '.join(eligible_classes)}")
