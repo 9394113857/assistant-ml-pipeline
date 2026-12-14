@@ -294,9 +294,10 @@ jobs:
           PY
           mkdir -p models
           MODEL_NUMBER=0
+          CURRENT_MODEL_ID="ml_five_intent_v1"
           if [ -f assistant-service-baseline/models/model_manifest.json ]; then
-            CURRENT_ID=$(jq -r '.model_id // empty' assistant-service-baseline/models/model_manifest.json)
-            if [[ "${CURRENT_ID:-}" =~ ^model-([0-9]+)$ ]]; then
+            CURRENT_MODEL_ID=$(jq -r '.model_id // "ml_five_intent_v1"' assistant-service-baseline/models/model_manifest.json)
+            if [[ "${CURRENT_MODEL_ID:-}" =~ ^model-([0-9]+)$ ]]; then
               MODEL_NUMBER=$((10#${BASH_REMATCH[1]}))
             fi
           fi
@@ -323,11 +324,12 @@ jobs:
           echo "existing_pr_url=${OPEN_MODEL_PR_URL:-}" >> "$GITHUB_OUTPUT"
           echo "existing_pr_branch=${OPEN_MODEL_PR_BRANCH:-}" >> "$GITHUB_OUTPUT"
           echo "EXISTING_MODEL_PR_URL=${OPEN_MODEL_PR_URL:-}" >> "$GITHUB_ENV"
-          LATEST_MERGED_MODEL_ID="$MODEL_ID"
+          LATEST_MERGED_MODEL_ID="$CURRENT_MODEL_ID"
           LATEST_MODEL_MAIN_SHA=$(git -C assistant-service-baseline rev-parse HEAD)
           LATEST_MODEL_PR_URL="unavailable"
           LATEST_MODEL_MERGE_SHA="unavailable"
-          PR_JSON=$(gh api "repos/$REPO/pulls?state=closed&per_page=100" --jq 'map(select(.merged_at != null and (.head.ref | startswith("ml-model/"))))[0] // {}' || echo '{}')
+          PR_JSON=$(gh api "repos/$REPO/pulls?state=closed&per_page=100" --jq ".[] | select(.merged_at != null and (.head.ref | startswith(\"ml-model/$CURRENT_MODEL_ID-\")))" | head -n 1 || true)
+          if [ -z "$PR_JSON" ]; then PR_JSON='{}'; fi
           LATEST_MODEL_PR_URL=$(printf '%s' "$PR_JSON" | jq -r '.html_url // "unavailable"')
           LATEST_MODEL_MERGE_SHA=$(printf '%s' "$PR_JSON" | jq -r '.merge_commit_sha // "unavailable"')
           mapfile -t MODEL_RELEASE_TAGS < <(
@@ -338,7 +340,9 @@ jobs:
               fi
             done < <(git -C assistant-service-baseline tag --list 'v*' --sort=-version:refname)
           )
-          if [ "${#MODEL_RELEASE_TAGS[@]}" -eq 0 ]; then
+          if [ "$LATEST_MERGED_MODEL_ID" = "ml_five_intent_v1" ]; then
+            RELEASE_TAG_STATUS="LEGACY_MODEL; dynamic model promotion and release tag required"
+          elif [ "${#MODEL_RELEASE_TAGS[@]}" -eq 0 ]; then
             RELEASE_TAG_STATUS="RELEASE_TAG_REQUIRED"
           elif [ "${#MODEL_RELEASE_TAGS[@]}" -eq 1 ]; then
             RELEASE_TAG_STATUS="TAG_AVAILABLE:${MODEL_RELEASE_TAGS[0]}"
