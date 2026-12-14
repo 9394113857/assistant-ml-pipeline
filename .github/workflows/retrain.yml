@@ -864,10 +864,10 @@ jobs:
             <p>Insufficient classes/data or a quality rejection is an expected skipped run. The previous artifact remains unchanged. The per-class eligibility report is attached below.</p>
             ${{ steps.report.outputs.class_table }}
 
-${{ steps.report.outputs.metrics_table }}
+            ${{ steps.report.outputs.metrics_table }}
 
-<h3>New reviewed examples since previous run</h3>
-${{ steps.report.outputs.delta_table }}
+            <h3>New reviewed examples since previous run</h3>
+            ${{ steps.report.outputs.delta_table }}
 
             <p>Only exact model-artifact and manifest PRs from the trusted ml-model branch may request auto-merge after dedicated CI, manifest, class-registry and SHA-256 checks. Pipeline source-code PRs remain manual-review only. If a model PR is already open, this run avoids creating a duplicate. A model PR merge does not deploy production; an immutable application release tag is still required.</p>
 
