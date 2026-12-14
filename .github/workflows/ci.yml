@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - "**"
+    tags:
+      - "v*"
   pull_request:
     branches:
       - "**"
@@ -59,6 +61,39 @@ jobs:
 
       - name: 🧪 Run Unit Tests
         run: python -m unittest discover -s tests -v
+
+  validate-release-tag:
+    name: 🏷️ Validate Immutable ML Release Tag
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - name: 📥 Checkout full history and tags
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: 🔒 Reject moved or reused release tags
+        env:
+          TAG_CREATED: ${{ github.event.created }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$TAG_CREATED" != "true" ]; then
+            echo "::error::Release tags are immutable. This tag was updated, not newly created."
+            exit 1
+          fi
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid semantic version tag: $RELEASE_TAG"
+            exit 1
+          fi
+          git fetch --force origin main
+          TAG_SHA=$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")
+          MAIN_SHA=$(git rev-parse refs/remotes/origin/main)
+          git merge-base --is-ancestor "$TAG_SHA" "$MAIN_SHA" || {
+            echo "::error::ML release tag must point to a commit already merged into main."
+            exit 1
+          }
+          echo "Immutable ML release tag $RELEASE_TAG points to main history at $TAG_SHA."
 
   # Pipeline source-code PRs are deliberately not auto-merged.
   # Only Assistant-Service model-artifact PRs may request auto-merge after
