@@ -305,9 +305,16 @@ jobs:
           if [ -s assistant-service-baseline/models/assistant_intent_model.pkl ]; then
             cp assistant-service-baseline/models/assistant_intent_model.pkl models/production_model.pkl
             echo "PRODUCTION_MODEL_PATH=models/production_model.pkl" >> "$GITHUB_ENV"
+            if [ -s assistant-service-baseline/models/model_manifest.json ]; then
+              cp assistant-service-baseline/models/model_manifest.json models/production_model_manifest.json
+              echo "PRODUCTION_MODEL_MANIFEST_PATH=models/production_model_manifest.json" >> "$GITHUB_ENV"
+            else
+              echo "PRODUCTION_MODEL_MANIFEST_PATH=" >> "$GITHUB_ENV"
+            fi
             echo "Existing production model copied for candidate-vs-production evaluation."
           else
             echo "PRODUCTION_MODEL_PATH=" >> "$GITHUB_ENV"
+            echo "PRODUCTION_MODEL_MANIFEST_PATH=" >> "$GITHUB_ENV"
             echo "No prior production artifact found; baseline comparison will be reported unavailable."
           fi
           OPEN_MODEL_PR_URL=$(gh api "repos/$REPO/pulls?state=open&per_page=100" --jq ".[] | select(.head.ref | startswith(\"ml-model/$MODEL_ID-\")) | .html_url" | head -n 1 || true)
@@ -393,6 +400,7 @@ jobs:
           PYTHONUNBUFFERED: "1"
           MODEL_ID: ${{ steps.baseline.outputs.model_id }}
           PRODUCTION_MODEL_PATH: ${{ env.PRODUCTION_MODEL_PATH }}
+          PRODUCTION_MODEL_MANIFEST_PATH: ${{ env.PRODUCTION_MODEL_MANIFEST_PATH }}
           PREVIOUS_TRAINING_SNAPSHOT: previous-snapshot/training_snapshot.json
         shell: bash
         run: |
