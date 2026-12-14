@@ -797,6 +797,7 @@ jobs:
         if: always()
         run: |
           echo "today_date=$(TZ=Asia/Kolkata date +'%d-%m-%Y %I:%M:%S %p IST')" >> "$GITHUB_OUTPUT"
+          echo "report_key=$(TZ=Asia/Kolkata date +'%Y-%m-%d_%H-%M-%S')" >> "$GITHUB_OUTPUT"
 
 
       # ======================================================
@@ -822,6 +823,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPORT_DATE: ${{ steps.date_step.outputs.today_date }}
+          REPORT_KEY: ${{ steps.date_step.outputs.report_key }}
         shell: bash
         run: |
           set -euo pipefail
@@ -960,7 +962,7 @@ jobs:
         if: steps.daily_email.outcome == 'success' && steps.email_guard.outputs.send_email == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: ml-daily-report-sent-${{ steps.date_step.outputs.today_date }}
+          name: ml-daily-report-sent-${{ steps.date_step.outputs.report_key }}
           path: daily-report-email-sent.txt
           if-no-files-found: error
           retention-days: 90
