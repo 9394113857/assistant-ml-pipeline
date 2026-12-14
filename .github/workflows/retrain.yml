@@ -377,6 +377,8 @@ jobs:
           if [ -f training_output.log ]; then
             ROWS=$(grep '^TRAINING_ROWS=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
             ACCURACY=$(grep '^MODEL_ACCURACY=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
+          MACRO_F1=$(grep '^MODEL_MACRO_F1=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
+          CLASS_IMBALANCE=$(grep '^CLASS_IMBALANCE_RATIO=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
             STATUS=$(grep '^TRAINING_STATUS=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
             SAVED=$(grep '^MODEL_SAVED=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
             MODEL_ID=$(grep '^MODEL_ID=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
@@ -394,6 +396,8 @@ jobs:
 
           echo "rows=${ROWS:-N/A}" >> "$GITHUB_OUTPUT"
           echo "accuracy=${ACCURACY:-N/A}" >> "$GITHUB_OUTPUT"
+          echo "macro_f1=${MACRO_F1:-N/A}" >> "$GITHUB_OUTPUT"
+          echo "class_imbalance_ratio=${CLASS_IMBALANCE:-N/A}" >> "$GITHUB_OUTPUT"
           echo "training_status=${STATUS:-FAILED}" >> "$GITHUB_OUTPUT"
           echo "model_saved=${SAVED:-false}" >> "$GITHUB_OUTPUT"
           echo "model_id=${MODEL_ID:-${{ steps.baseline.outputs.model_id }}}" >> "$GITHUB_OUTPUT"
@@ -466,6 +470,27 @@ jobs:
               conflicts=report.get("conflicting_label_rows", 0),
               duplicates=report.get("duplicate_rows_removed", 0),
           )
+          manifest_path = Path("models/model_manifest.json")
+          performance_rows = []
+          if manifest_path.is_file():
+              manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+              for intent, metrics in sorted(manifest.get("metrics", {}).get("per_class", {}).items()):
+                  performance_rows.append(
+                      "<tr>"
+                      f"<td>{html.escape(intent)}</td>"
+                      f"<td>{metrics.get('precision', 0):.4f}</td>"
+                      f"<td>{metrics.get('recall', 0):.4f}</td>"
+                      f"<td>{metrics.get('f1', 0):.4f}</td>"
+                      f"<td>{metrics.get('support', 0)}</td>"
+                      "</tr>"
+                  )
+          metrics_table = (
+              "<h3>Candidate model per-class evaluation</h3>"
+              "<table border='1' cellpadding='6' cellspacing='0'>"
+              "<tr><th>Intent</th><th>Precision</th><th>Recall</th><th>F1</th><th>Test support</th></tr>"
+              + "".join(performance_rows)
+              + "</table>"
+          )
           class_table = (
               summary
               + "<table border='1' cellpadding='6' cellspacing='0'>"
@@ -513,6 +538,7 @@ jobs:
           )
           delimiter = "CLASS_REPORT_" + os.environ.get("GITHUB_RUN_ID", "local")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"metrics_table<<{delimiter}_METRICS\\n{metrics_table}\\n{delimiter}_METRICS\\n")
               output.write(f"class_table<<{delimiter}\n{class_table}\n{delimiter}\n")
               output.write(f"delta_table<<{delimiter}_DELTA\n{delta_table}\n{delimiter}_DELTA\n")
           PY
@@ -699,6 +725,8 @@ jobs:
                 <th align="left">Accuracy</th>
                 <td>${{ steps.metrics.outputs.accuracy }}</td>
               </tr>
+              <tr><th align="left">Macro F1</th><td>${{ steps.metrics.outputs.macro_f1 }}</td></tr>
+              <tr><th align="left">Class imbalance ratio (max/min)</th><td>${{ steps.metrics.outputs.class_imbalance_ratio }}</td></tr>
 
               <tr><th align="left">Candidate Model ID</th><td>${{ steps.metrics.outputs.model_id }}</td></tr>
               <tr><th align="left">Candidate Artifact SHA-256</th><td>${{ steps.metrics.outputs.artifact_sha256 }}</td></tr>
@@ -732,6 +760,8 @@ jobs:
 
             <p>Insufficient classes/data or a quality rejection is an expected skipped run. The previous artifact remains unchanged. The per-class eligibility report is attached below.</p>
             ${{ steps.report.outputs.class_table }}
+
+${{ steps.report.outputs.metrics_table }}
 
 <h3>New reviewed examples since previous run</h3>
 ${{ steps.report.outputs.delta_table }}
