@@ -320,7 +320,7 @@ jobs:
             echo "PRODUCTION_MODEL_MANIFEST_PATH=" >> "$GITHUB_ENV"
             echo "No prior production artifact found; baseline comparison will be reported unavailable."
           fi
-          OPEN_MODEL_PR_JSON=$(gh api "repos/$REPO/pulls?state=open&per_page=100" --jq ".[] | select(.head.ref | startswith(\"ml-model/$MODEL_ID-\"))" | head -n 1 || true)
+          OPEN_MODEL_PR_JSON=$(gh api "repos/$REPO/pulls?state=open&per_page=100" --jq ".[] | select(.head.ref | startswith(\"ml-model/$MODEL_ID\"))" | head -n 1 || true)
           OPEN_MODEL_PR_URL=$(printf '%s' "$OPEN_MODEL_PR_JSON" | jq -r '.html_url // empty' || true)
           OPEN_MODEL_PR_BRANCH=$(printf '%s' "$OPEN_MODEL_PR_JSON" | jq -r '.head.ref // empty' || true)
           echo "existing_pr_url=${OPEN_MODEL_PR_URL:-}" >> "$GITHUB_OUTPUT"
@@ -668,6 +668,17 @@ jobs:
       # This is not an automatic production deployment.
       # ======================================================
 
+      - name: 📦 Archive trusted model candidate for cross-repository verification
+        if: steps.check_model.outputs.model_exists == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: assistant-model-candidate-${{ steps.metrics.outputs.model_id }}-${{ github.run_id }}
+          path: |
+            models/assistant_intent_model.pkl
+            models/model_manifest.json
+          if-no-files-found: error
+          retention-days: 90
+
       - name: 📤 Create or Update Assistant-Service Model Promotion Pull Request
         id: deploy_step
         if: steps.check_model.outputs.model_exists == 'true'
@@ -716,12 +727,12 @@ jobs:
               git checkout -B "$BRANCH" FETCH_HEAD
               echo "Updating existing model promotion branch $BRANCH."
             else
-              BRANCH="ml-model/${MODEL_ID}-${GITHUB_RUN_ID}"
+              BRANCH="ml-model/${MODEL_ID}"
               git checkout -b "$BRANCH" main
               echo "Existing PR branch was unavailable; preparing a new branch after main was checked."
             fi
           else
-            BRANCH="ml-model/${MODEL_ID}-${GITHUB_RUN_ID}"
+            BRANCH="ml-model/${MODEL_ID}"
             git checkout -b "$BRANCH" main
           fi
 
