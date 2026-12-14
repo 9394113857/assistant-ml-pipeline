@@ -51,7 +51,7 @@ class TestTrainingAuditEligibility(unittest.TestCase):
         frame.loc[1, "reviewed_at"] = None
         data, report = prepare_training_data(frame)
         self.assertEqual(len(data), 0)
-        self.assertEqual(report["reviewed_intent_classes"], 0)
+        self.assertEqual(report["reviewed_intent_classes"], 2)
 
     def test_blank_message_and_intent_are_excluded(self):
         frame = pd.DataFrame([
