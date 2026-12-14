@@ -650,7 +650,7 @@ jobs:
             if len(manifest.get("classes", [])) < 2:
                 raise SystemExit("A promoted model must contain at least two classes.")
             print("Dynamic model artifact and manifest verified.")
-            PY
+          PY
             echo "model_exists=true" >> "$GITHUB_OUTPUT"
           else
             echo "model_exists=false" >> "$GITHUB_OUTPUT"
