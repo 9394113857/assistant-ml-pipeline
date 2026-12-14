@@ -477,12 +477,14 @@ jobs:
                   f"<td>{current}</td><td>{delta:+d}</td></tr>"
               )
           if previous:
+              current_total = sum(int(value) for value in current_counts.values())
+              previous_total = sum(int(value) for value in previous_counts.values())
+              net_change = current_total - previous_total
               delta_summary = (
                   f"<p>Compared with previous successful run "
                   f"{html.escape(str(os.environ.get('PREVIOUS_RUN_ID', 'unknown')))} "
                   f"({html.escape(str(previous.get('captured_at_utc', 'unknown')))}): "
-                  f"{max(0, int(report.get('training_rows_for_eligible_classes', 0)) - int(previous.get('rows_fetched', 0)))} "
-                  "net eligible reviewed rows versus previous fetched-row baseline.</p>"
+                  f"{net_change:+d} net reviewed unique examples across registered classes.</p>"
               )
           else:
               delta_summary = "<p>Previous snapshot unavailable; per-class growth comparison starts with this run.</p>"
