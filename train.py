@@ -146,6 +146,23 @@ def main():
     except ValueError as exc:
         stop_training(str(exc), status="QUALITY_REJECTED")
 
+    # Persist a compact, non-sensitive count snapshot so the next scheduled
+    # run can report class-by-class growth without copying user messages.
+    os.makedirs("reports", exist_ok=True)
+    snapshot = {
+        "captured_at_utc": datetime.now(timezone.utc).isoformat(),
+        "registered_intent_classes": eligibility_report["registered_intent_classes"],
+        "reviewed_intent_classes": eligibility_report["reviewed_intent_classes"],
+        "eligible_intent_classes": eligibility_report["eligible_intent_classes"],
+        "reviewed_unique_examples_per_intent": eligibility_report["unique_messages_per_intent"],
+        "invalid_label_rows": eligibility_report["invalid_label_rows"],
+        "conflicting_label_rows": eligibility_report["conflicting_label_rows"],
+        "rows_fetched": eligibility_report["rows_fetched"],
+    }
+    with open("reports/training_snapshot.json", "w", encoding="utf-8") as output:
+        json.dump(snapshot, output, indent=2, sort_keys=True)
+        output.write("\n")
+
     training_rows = int(len(data))
     print("\\nDYNAMIC CLASS ELIGIBILITY")
     print(json.dumps(eligibility_report, indent=2, sort_keys=True))
