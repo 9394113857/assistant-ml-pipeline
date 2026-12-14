@@ -147,6 +147,18 @@ def main():
     except ValueError as exc:
         stop_training(str(exc), status="QUALITY_REJECTED")
 
+    # Hash only the deduplicated eligible training pairs. This detects new
+    # examples and reviewed label corrections without storing message text
+    # in the run snapshot or retraining on duplicate/invalid-only changes.
+    reviewed_training_pairs = sorted({
+        f"{row.user_message}\\0{row.training_intent}"
+        for row in data.itertuples(index=False)
+    })
+    reviewed_dataset_sha256 = hashlib.sha256(
+        "\\n".join(reviewed_training_pairs).encode("utf-8")
+    ).hexdigest()
+    eligibility_report["reviewed_dataset_sha256"] = reviewed_dataset_sha256
+
     # Persist a compact, non-sensitive count snapshot so the next scheduled
     # run can report class-by-class growth without copying user messages.
     os.makedirs("reports", exist_ok=True)
@@ -159,6 +171,7 @@ def main():
         "invalid_label_rows": eligibility_report["invalid_label_rows"],
         "conflicting_label_rows": eligibility_report["conflicting_label_rows"],
         "rows_fetched": eligibility_report["rows_fetched"],
+        "reviewed_dataset_sha256": reviewed_dataset_sha256,
     }
     with open("reports/training_snapshot.json", "w", encoding="utf-8") as output:
         json.dump(snapshot, output, indent=2, sort_keys=True)
@@ -171,15 +184,20 @@ def main():
         try:
             with open(previous_snapshot_path, encoding="utf-8") as previous_file:
                 previous_snapshot = json.load(previous_file)
-            previous_counts = previous_snapshot.get("reviewed_unique_examples_per_intent", {})
-            current_counts = eligibility_report.get("unique_messages_per_intent", {})
-            new_examples = sum(
-                max(0, int(current_counts.get(intent, 0)) - int(previous_counts.get(intent, 0)))
-                for intent in set(current_counts) | set(previous_counts)
-            )
-            if new_examples == 0:
+            previous_dataset_hash = previous_snapshot.get("reviewed_dataset_sha256")
+            if previous_dataset_hash:
+                unchanged_dataset = previous_dataset_hash == reviewed_dataset_sha256
+            else:
+                previous_counts = previous_snapshot.get("reviewed_unique_examples_per_intent", {})
+                current_counts = eligibility_report.get("unique_messages_per_intent", {})
+                new_examples = sum(
+                    max(0, int(current_counts.get(intent, 0)) - int(previous_counts.get(intent, 0)))
+                    for intent in set(current_counts) | set(previous_counts)
+                )
+                unchanged_dataset = new_examples == 0
+            if unchanged_dataset:
                 stop_training(
-                    "No new reviewed unique examples have arrived since the previous successful run. "
+                    "The eligible reviewed training dataset has not changed since the previous successful run. "
                     "Duplicate retraining skipped; existing model remains unchanged.",
                     status="NO_NEW_REVIEWED_DATA",
                 )
