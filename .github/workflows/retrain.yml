@@ -538,7 +538,7 @@ jobs:
           )
           delimiter = "CLASS_REPORT_" + os.environ.get("GITHUB_RUN_ID", "local")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              output.write(f"metrics_table<<{delimiter}_METRICS\\n{metrics_table}\\n{delimiter}_METRICS\\n")
+              output.write(f"metrics_table<<{delimiter}_METRICS\n{metrics_table}\n{delimiter}_METRICS\n")
               output.write(f"class_table<<{delimiter}\n{class_table}\n{delimiter}\n")
               output.write(f"delta_table<<{delimiter}_DELTA\n{delta_table}\n{delimiter}_DELTA\n")
           PY
