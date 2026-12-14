@@ -685,10 +685,19 @@ jobs:
           git checkout -B main origin/main
 
           MAIN_MODEL_ID=$(jq -r '.model_id // "ml_five_intent_v1"' models/model_manifest.json 2>/dev/null || echo "ml_five_intent_v1")
-          if [ "$MAIN_MODEL_ID" = "$MODEL_ID" ]; then
-            echo "deployment_status=already_promoted" >> "$GITHUB_OUTPUT"
-            echo "The model identity has already reached Assistant-Service main; duplicate PR creation skipped."
-            exit 0
+          if [[ "$MAIN_MODEL_ID" =~ ^model-([0-9]+)$ ]] && [[ "$MODEL_ID" =~ ^model-([0-9]+)$ ]]; then
+            MAIN_MODEL_NUMBER=$((10#${BASH_REMATCH[1]}))
+            if [[ "$MAIN_MODEL_ID" =~ ^model-([0-9]+)$ ]]; then
+              MAIN_MODEL_NUMBER=$((10#${BASH_REMATCH[1]}))
+            fi
+            if [[ "$MODEL_ID" =~ ^model-([0-9]+)$ ]]; then
+              CANDIDATE_MODEL_NUMBER=$((10#${BASH_REMATCH[1]}))
+            fi
+            if [ "$MAIN_MODEL_NUMBER" -ge "$CANDIDATE_MODEL_NUMBER" ]; then
+              echo "deployment_status=already_promoted_or_superseded" >> "$GITHUB_OUTPUT"
+              echo "Candidate model identity is no longer newer than Assistant-Service main; stale promotion skipped."
+              exit 0
+            fi
           fi
 
           if [ -n "$EXISTING_PR_BRANCH" ]; then
