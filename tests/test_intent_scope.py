@@ -26,11 +26,10 @@ class DynamicIntentEligibilityTests(unittest.TestCase):
         self.assertEqual(len(SUPPORTED_INTENTS), len(set(SUPPORTED_INTENTS)))
 
     def test_only_registered_labels_are_eligible_and_unknown_labels_reported(self):
-        frame = pd.DataFrame([
-            reviewed("Hello", "greeting"),
-            reviewed("Start checkout", "checkout"),
-            reviewed("Unregistered label", "made_up_intent"),
-        ])
+        rows = [reviewed(f"Hello {i}", "greeting") for i in range(10)]
+        rows += [reviewed(f"Start checkout {i}", "checkout") for i in range(10)]
+        rows.append(reviewed("Unregistered label", "made_up_intent"))
+        frame = pd.DataFrame(rows)
         cleaned, report = prepare_training_data(frame)
         self.assertEqual(set(cleaned["training_intent"]), {"greeting", "checkout"})
         self.assertEqual(report["invalid_label_rows"], 1)
@@ -60,39 +59,35 @@ class DynamicIntentEligibilityTests(unittest.TestCase):
         )
 
     def test_case_and_whitespace_duplicates_are_removed(self):
-        frame = pd.DataFrame([
-            reviewed(" Hello there ", "greeting"),
-            reviewed("hello   there", "greeting"),
-        ])
-        cleaned, report = prepare_training_data(frame)
-        self.assertEqual(len(cleaned), 1)
+        rows = [reviewed(f"hello there {i}", "greeting") for i in range(10)]
+        rows.append(reviewed(" HELLO   THERE 0 ", "greeting"))
+        cleaned, report = prepare_training_data(pd.DataFrame(rows))
+        self.assertEqual(len(cleaned), 10)
         self.assertEqual(report["duplicate_rows_removed"], 1)
-        self.assertEqual(cleaned.iloc[0]["user_message"], "hello there")
+        self.assertEqual(cleaned.iloc[0]["user_message"], "hello there 0")
 
     def test_conflicting_duplicate_labels_are_reported_and_excluded_not_fatal(self):
-        frame = pd.DataFrame([
+        rows = [
             reviewed("check my order", "show_orders"),
             reviewed(" CHECK   MY ORDER ", "track_order"),
-            reviewed("hello", "greeting"),
-        ])
-        cleaned, report = prepare_training_data(frame)
-        self.assertEqual(len(cleaned), 1)
-        self.assertEqual(cleaned.iloc[0]["training_intent"], "greeting")
+        ]
+        rows += [reviewed(f"hello {i}", "greeting") for i in range(10)]
+        cleaned, report = prepare_training_data(pd.DataFrame(rows))
+        self.assertEqual(len(cleaned), 10)
+        self.assertEqual(set(cleaned["training_intent"]), {"greeting"})
         self.assertEqual(report["conflicting_message_count"], 1)
         self.assertEqual(report["conflicting_label_rows"], 2)
 
     def test_rows_without_review_audit_fields_are_excluded(self):
-        frame = pd.DataFrame([
-            reviewed("Hello", "greeting"),
-            {
-                "user_message": "unreviewed checkout",
-                "actual_intent": "checkout",
-                "reviewer_user_id": None,
-                "reviewed_at": None,
-            },
-        ])
-        cleaned, report = prepare_training_data(pd.DataFrame(frame))
-        self.assertEqual(len(cleaned), 1)
+        rows = [reviewed(f"Hello {i}", "greeting") for i in range(10)]
+        rows.append({
+            "user_message": "unreviewed checkout",
+            "actual_intent": "checkout",
+            "reviewer_user_id": None,
+            "reviewed_at": None,
+        })
+        cleaned, report = prepare_training_data(pd.DataFrame(rows))
+        self.assertEqual(len(cleaned), 10)
         self.assertEqual(report["reviewed_intent_classes"], 1)
 
     def test_missing_required_columns_are_rejected(self):
