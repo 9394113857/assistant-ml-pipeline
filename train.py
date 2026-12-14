@@ -22,6 +22,7 @@ from sklearn.pipeline import Pipeline
 
 from intent_scope import (
     MAXIMUM_BASELINE_F1_REGRESSION,
+    MAXIMUM_CLASS_IMBALANCE_RATIO,
     MINIMUM_ACCURACY,
     MINIMUM_ELIGIBLE_CLASSES,
     MINIMUM_MACRO_F1,
@@ -204,6 +205,19 @@ def main():
             status="INSUFFICIENT_ELIGIBLE_CLASSES",
         )
 
+    eligible_counts = [
+        int(eligibility_report["unique_messages_per_intent"][intent])
+        for intent in eligible_classes
+    ]
+    class_imbalance_ratio = max(eligible_counts) / min(eligible_counts)
+    print(f"Class balance ratio (max/min): {class_imbalance_ratio:.2f}")
+    if class_imbalance_ratio > MAXIMUM_CLASS_IMBALANCE_RATIO:
+        stop_training(
+            f"Class imbalance ratio {class_imbalance_ratio:.2f} exceeds "
+            f"the maximum {MAXIMUM_CLASS_IMBALANCE_RATIO:.2f}.",
+            "QUALITY_REJECTED",
+        )
+
     X = data["user_message"]
     y = data["training_intent"]
     try:
@@ -352,6 +366,8 @@ def main():
             "metrics": {
                 "accuracy": round(accuracy, 6),
                 "macro_f1": round(macro_f1, 6),
+                "class_imbalance_ratio": round(class_imbalance_ratio, 6),
+                "maximum_class_imbalance_ratio": MAXIMUM_CLASS_IMBALANCE_RATIO,
                 "per_class": per_class,
                 "production_baseline": baseline_metrics,
             },
@@ -369,6 +385,9 @@ def main():
             stop_training("Model manifest SHA-256 verification failed.")
     except Exception as exc:
         stop_training(f"Model artifact save/verification failed: {type(exc).__name__}: {exc}")
+
+    eligibility_report["trained_intent_classes"] = len(eligible_classes)
+    eligibility_report["model_classes"] = eligible_classes
 
     print("\\nFINAL TRAINING REPORT")
     print(f"Training rows: {training_rows}")
