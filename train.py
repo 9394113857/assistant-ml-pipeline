@@ -59,7 +59,7 @@ def stop_training(message, status="FAILED"):
     print(f"MODEL_PATH={MODEL_PATH}")
     print("ELIGIBILITY_REPORT_JSON=" + json.dumps(eligibility_report, sort_keys=True))
     sys.exit(0 if status in {
-        "INSUFFICIENT_DATA", "INSUFFICIENT_ELIGIBLE_CLASSES", "QUALITY_REJECTED"
+        "INSUFFICIENT_DATA", "INSUFFICIENT_ELIGIBLE_CLASSES", "QUALITY_REJECTED", "NO_NEW_REVIEWED_DATA"
     } else 1)
 
 
@@ -164,6 +164,27 @@ def main():
         output.write("\n")
 
     training_rows = int(len(data))
+
+    previous_snapshot_path = os.getenv("PREVIOUS_TRAINING_SNAPSHOT", "")
+    if previous_snapshot_path and os.path.isfile(previous_snapshot_path):
+        try:
+            with open(previous_snapshot_path, encoding="utf-8") as previous_file:
+                previous_snapshot = json.load(previous_file)
+            previous_counts = previous_snapshot.get("reviewed_unique_examples_per_intent", {})
+            current_counts = eligibility_report.get("unique_messages_per_intent", {})
+            new_examples = sum(
+                max(0, int(current_counts.get(intent, 0)) - int(previous_counts.get(intent, 0)))
+                for intent in set(current_counts) | set(previous_counts)
+            )
+            if new_examples == 0:
+                stop_training(
+                    "No new reviewed unique examples have arrived since the previous successful run. "
+                    "Duplicate retraining skipped; existing model remains unchanged.",
+                    status="NO_NEW_REVIEWED_DATA",
+                )
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(f"Previous snapshot could not be used for deduplication: {type(exc).__name__}: {exc}")
+
     print("\\nDYNAMIC CLASS ELIGIBILITY")
     print(json.dumps(eligibility_report, indent=2, sort_keys=True))
     for intent, details in eligibility_report["class_report"].items():
