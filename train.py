@@ -110,7 +110,7 @@ def main():
     if not database_url:
         stop_training("DATABASE_URL secret is missing.")
 
-    # Fetch every audit-complete reviewed label for the source model version.
+    # Fetch every audit-complete reviewed label across source model versions.
     # Registry filtering and invalid-label accounting happen in Python so the
     # report can explain unsupported labels instead of silently hiding them.
     query = text(f"""
