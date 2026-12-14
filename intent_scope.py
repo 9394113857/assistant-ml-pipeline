@@ -37,9 +37,15 @@ SUPPORTED_INTENTS = (
     "weather",
 )
 
-# Backwards-compatible import name. The value is now the trusted catalogue,
-# not a fixed five-class training scope.
-INITIAL_INTENTS = SUPPORTED_INTENTS
+# Preserve the original five-class tuple for older imports. New training
+# eligibility always uses SUPPORTED_INTENTS.
+INITIAL_INTENTS = (
+    "add_to_cart",
+    "view_cart",
+    "show_orders",
+    "track_order",
+    "cancel_order",
+)
 
 MINIMUM_UNIQUE_EXAMPLES_PER_INTENT = 10
 MINIMUM_ELIGIBLE_CLASSES = 2
