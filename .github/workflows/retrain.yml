@@ -295,6 +295,7 @@ jobs:
           mkdir -p models
           MODEL_NUMBER=0
           CURRENT_MODEL_ID="ml_five_intent_v1"
+          LATEST_MERGED_MODEL_CLASSES="add_to_cart, view_cart, show_orders, track_order, cancel_order"
           if [ -s assistant-service-baseline/models/model_manifest.json ]; then
             CURRENT_MODEL_ID=$(jq -er '.model_id' assistant-service-baseline/models/model_manifest.json)
             if [[ ! "$CURRENT_MODEL_ID" =~ ^model-[0-9]{4,}$ ]]; then
@@ -302,6 +303,7 @@ jobs:
               exit 1
             fi
             MODEL_NUMBER=$((10#${CURRENT_MODEL_ID#model-}))
+            LATEST_MERGED_MODEL_CLASSES=$(jq -r '.classes | join(", ")' assistant-service-baseline/models/model_manifest.json)
           fi
           NEXT_NUMBER=$((MODEL_NUMBER + 1))
           MODEL_ID=$(printf 'model-%04d' "$NEXT_NUMBER")
@@ -358,17 +360,20 @@ jobs:
             DEPLOYED_COMMIT=$(jq -r '.build.commit // "unavailable"' /tmp/assistant-health.json)
             DEPLOYED_VERSION=$(jq -r '.build.version // "unavailable"' /tmp/assistant-health.json)
             DEPLOYED_MODEL_LOADED=$(jq -r '.build.model_loaded // "not-reported"' /tmp/assistant-health.json)
+            DEPLOYED_MODEL_CLASSES=$(jq -r '(.build.model_classes // []) | join(", ")' /tmp/assistant-health.json)
           else
             DEPLOYED_MODEL_ID="unavailable"
             DEPLOYED_COMMIT="unavailable"
             DEPLOYED_VERSION="unavailable"
             DEPLOYED_MODEL_LOADED="unavailable"
+            DEPLOYED_MODEL_CLASSES="unavailable"
           fi
           PRODUCTION_HEALTH_HTTP="$HEALTH_CODE"
 
           {
             echo "MODEL_ID=$MODEL_ID"
             echo "LATEST_MERGED_MODEL_ID=$LATEST_MERGED_MODEL_ID"
+            echo "LATEST_MERGED_MODEL_CLASSES=$LATEST_MERGED_MODEL_CLASSES"
             echo "LATEST_MODEL_MAIN_SHA=$LATEST_MODEL_MAIN_SHA"
             echo "LATEST_MODEL_PR_URL=$LATEST_MODEL_PR_URL"
             echo "LATEST_MODEL_MERGE_SHA=$LATEST_MODEL_MERGE_SHA"
@@ -377,6 +382,7 @@ jobs:
             echo "DEPLOYED_COMMIT=$DEPLOYED_COMMIT"
             echo "DEPLOYED_VERSION=$DEPLOYED_VERSION"
             echo "DEPLOYED_MODEL_LOADED=$DEPLOYED_MODEL_LOADED"
+            echo "DEPLOYED_MODEL_CLASSES=$DEPLOYED_MODEL_CLASSES"
             echo "PRODUCTION_HEALTH_HTTP=$PRODUCTION_HEALTH_HTTP"
           } >> "$GITHUB_ENV"
           echo "model_id=$MODEL_ID" >> "$GITHUB_OUTPUT"
@@ -869,6 +875,7 @@ jobs:
               <tr><th align="left">Production Model ID</th><td>${{ env.DEPLOYED_MODEL_ID }}</td></tr>
               <tr><th align="left">Production Deployed Commit</th><td>${{ env.DEPLOYED_COMMIT }}</td></tr>
               <tr><th align="left">Production Model Loaded</th><td>${{ env.DEPLOYED_MODEL_LOADED }}</td></tr>
+              <tr><th align="left">Production Model Classes</th><td>${{ env.DEPLOYED_MODEL_CLASSES }}</td></tr>
               <tr><th align="left">Production Health HTTP</th><td>${{ env.PRODUCTION_HEALTH_HTTP }}</td></tr>
               <tr><th align="left">Release Tag Status</th><td>${{ env.RELEASE_TAG_STATUS }}</td></tr>
 
