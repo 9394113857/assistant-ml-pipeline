@@ -453,10 +453,13 @@ jobs:
           echo "model_saved=${SAVED:-false}" >> "$GITHUB_OUTPUT"
           echo "model_id=${MODEL_ID:-${{ steps.baseline.outputs.model_id }}}" >> "$GITHUB_OUTPUT"
           echo "artifact_sha256=${ARTIFACT_SHA256:-N/A}" >> "$GITHUB_OUTPUT"
+          if [ -z "${ELIGIBILITY_JSON:-}" ]; then
+            ELIGIBILITY_JSON='{}'
+          fi
           DELIMITER="ELIGIBILITY_${GITHUB_RUN_ID}"
           {
             echo "eligibility_json<<$DELIMITER"
-            echo "${ELIGIBILITY_JSON:-{}}"
+            echo "$ELIGIBILITY_JSON"
             echo "$DELIMITER"
           } >> "$GITHUB_OUTPUT"
 
