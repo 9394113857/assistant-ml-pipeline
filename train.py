@@ -401,6 +401,8 @@ def main():
     print("TRAINING_STATUS=TRAINED")
     print("MODEL_SAVED=true")
     print(f"MODEL_ACCURACY={accuracy:.4f}")
+    print(f"MODEL_MACRO_F1={macro_f1:.4f}")
+    print(f"CLASS_IMBALANCE_RATIO={class_imbalance_ratio:.4f}")
     print(f"TRAINING_ROWS={training_rows}")
     print(f"MODEL_PATH={MODEL_PATH}")
     print(f"MODEL_ID={MODEL_ID}")
