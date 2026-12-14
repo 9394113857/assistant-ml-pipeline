@@ -54,7 +54,7 @@ RANDOM_STATE = 42
 
 def normalize_message(value):
     """Normalize case and whitespace for duplicate/leakage detection."""
-    return re.sub(r"\\s+", " ", str(value or "").casefold()).strip()
+    return re.sub(r"\s+", " ", str(value or "").casefold()).strip()
 
 
 def prepare_training_data(frame, registered_intents=SUPPORTED_INTENTS):
