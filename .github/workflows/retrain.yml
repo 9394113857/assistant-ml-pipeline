@@ -268,6 +268,9 @@ jobs:
             echo "PRODUCTION_MODEL_PATH=" >> "$GITHUB_ENV"
             echo "No prior production artifact found; baseline comparison will be reported unavailable."
           fi
+          OPEN_MODEL_PR_URL=$(gh api "repos/$REPO/pulls?state=open&per_page=100" --jq ".[] | select(.head.ref | startswith(\"ml-model/$MODEL_ID-\")) | .html_url" | head -n 1 || true)
+          echo "existing_pr_url=${OPEN_MODEL_PR_URL:-}" >> "$GITHUB_OUTPUT"
+          echo "EXISTING_MODEL_PR_URL=${OPEN_MODEL_PR_URL:-}" >> "$GITHUB_ENV"
           LATEST_MERGED_MODEL_ID="$MODEL_ID"
           LATEST_MODEL_MAIN_SHA=$(git -C assistant-service-baseline rev-parse HEAD)
           LATEST_MODEL_PR_URL="unavailable"
@@ -340,12 +343,14 @@ jobs:
 
       - name: 🚀 Train Eligible Registered Intent Classes
         id: train_step
+        if: steps.baseline.outputs.existing_pr_url == ''
         continue-on-error: true
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           PYTHONUNBUFFERED: "1"
           MODEL_ID: ${{ steps.baseline.outputs.model_id }}
           PRODUCTION_MODEL_PATH: ${{ env.PRODUCTION_MODEL_PATH }}
+          PREVIOUS_TRAINING_SNAPSHOT: previous-snapshot/training_snapshot.json
         shell: bash
         run: |
           set -o pipefail
@@ -369,13 +374,23 @@ jobs:
         if: always()
         shell: bash
         run: |
-          ROWS=$(grep '^TRAINING_ROWS=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
-          ACCURACY=$(grep '^MODEL_ACCURACY=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
-          STATUS=$(grep '^TRAINING_STATUS=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
-          SAVED=$(grep '^MODEL_SAVED=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
-          MODEL_ID=$(grep '^MODEL_ID=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
-          ARTIFACT_SHA256=$(grep '^ARTIFACT_SHA256=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
-          ELIGIBILITY_JSON=$(grep '^ELIGIBILITY_REPORT_JSON=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2- || true)
+          if [ -f training_output.log ]; then
+            ROWS=$(grep '^TRAINING_ROWS=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
+            ACCURACY=$(grep '^MODEL_ACCURACY=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
+            STATUS=$(grep '^TRAINING_STATUS=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
+            SAVED=$(grep '^MODEL_SAVED=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
+            MODEL_ID=$(grep '^MODEL_ID=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
+            ARTIFACT_SHA256=$(grep '^ARTIFACT_SHA256=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2 || true)
+            ELIGIBILITY_JSON=$(grep '^ELIGIBILITY_REPORT_JSON=' training_output.log 2>/dev/null | tail -1 | cut -d '=' -f2- || true)
+          else
+            ROWS=0
+            ACCURACY=N/A
+            STATUS=MODEL_PR_ALREADY_OPEN
+            SAVED=false
+            MODEL_ID=${{ steps.baseline.outputs.model_id }}
+            ARTIFACT_SHA256=N/A
+            ELIGIBILITY_JSON='{}'
+          fi
 
           echo "rows=${ROWS:-N/A}" >> "$GITHUB_OUTPUT"
           echo "accuracy=${ACCURACY:-N/A}" >> "$GITHUB_OUTPUT"
@@ -751,7 +766,7 @@ ${{ steps.report.outputs.delta_table }}
         run: |
           STATUS="${{ steps.metrics.outputs.training_status }}"
 
-          if [ "$STATUS" = "INSUFFICIENT_DATA" ] || [ "$STATUS" = "INSUFFICIENT_ELIGIBLE_CLASSES" ] || [ "$STATUS" = "QUALITY_REJECTED" ]; then
+          if [ "$STATUS" = "INSUFFICIENT_DATA" ] || [ "$STATUS" = "INSUFFICIENT_ELIGIBLE_CLASSES" ] || [ "$STATUS" = "QUALITY_REJECTED" ] || [ "$STATUS" = "NO_NEW_REVIEWED_DATA" ] || [ "$STATUS" = "MODEL_PR_ALREADY_OPEN" ]; then
             echo "Training was safely skipped by a data/quality gate. Existing model remains unchanged."
             exit 0
           fi
