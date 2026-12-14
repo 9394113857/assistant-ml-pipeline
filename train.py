@@ -151,11 +151,11 @@ def main():
     # examples and reviewed label corrections without storing message text
     # in the run snapshot or retraining on duplicate/invalid-only changes.
     reviewed_training_pairs = sorted({
-        f"{row.user_message}\\0{row.training_intent}"
+        f"{row.user_message}\0{row.training_intent}"
         for row in data.itertuples(index=False)
     })
     reviewed_dataset_sha256 = hashlib.sha256(
-        "\\n".join(reviewed_training_pairs).encode("utf-8")
+        "\n".join(reviewed_training_pairs).encode("utf-8")
     ).hexdigest()
     eligibility_report["reviewed_dataset_sha256"] = reviewed_dataset_sha256
 
