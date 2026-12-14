@@ -385,7 +385,6 @@ jobs:
 
       - name: 🚀 Train Eligible Registered Intent Classes
         id: train_step
-        if: steps.baseline.outputs.existing_pr_url == ''
         continue-on-error: true
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
@@ -642,7 +641,7 @@ jobs:
 
       - name: 📤 Create Assistant-Service Model Promotion Pull Request
         id: deploy_step
-        if: steps.check_model.outputs.model_exists == 'true'
+        if: steps.check_model.outputs.model_exists == 'true' && steps.baseline.outputs.existing_pr_url == ''
         env:
           TOKEN: ${{ secrets.ASSISTANT_REPO_TOKEN }}
           REPO: ${{ secrets.ASSISTANT_REPO_NAME }}
