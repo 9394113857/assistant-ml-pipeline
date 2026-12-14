@@ -815,8 +815,28 @@ jobs:
       # Email failure does not overwrite training results.
       # ======================================================
 
-      - name: 📧 Send Assistant ML Email Report
+      - name: 🛡️ Prevent duplicate daily report emails
+        id: email_guard
         if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPORT_DATE: ${{ steps.date_step.outputs.today_date }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARTIFACT_NAME="ml-daily-report-sent-$REPORT_DATE"
+          EXISTING=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" \
+            --jq "[.artifacts[] | select(.name == \"$ARTIFACT_NAME\" and .expired == false)] | length")
+          if [ "$EXISTING" -gt 0 ]; then
+            echo "send_email=false" >> "$GITHUB_OUTPUT"
+            echo "Daily report for $REPORT_DATE was already sent; duplicate email suppressed."
+          else
+            echo "send_email=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 📧 Send Assistant ML Email Report
+        id: daily_email
+        if: always() && steps.email_guard.outputs.send_email == 'true'
         continue-on-error: true
         uses: dawidd6/action-send-mail@v3
         with:
@@ -929,6 +949,20 @@ jobs:
       #
       # Any other failure marks the job as failed.
       # ======================================================
+
+      - name: 🧾 Record successful daily report email
+        if: steps.daily_email.outcome == 'success' && steps.email_guard.outputs.send_email == 'true'
+        run: |
+          printf 'Daily report sent for %s\\n' "${{ steps.date_step.outputs.today_date }}" > daily-report-email-sent.txt
+
+      - name: 📦 Archive daily email idempotency marker
+        if: steps.daily_email.outcome == 'success' && steps.email_guard.outputs.send_email == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ml-daily-report-sent-${{ steps.date_step.outputs.today_date }}
+          path: daily-report-email-sent.txt
+          if-no-files-found: error
+          retention-days: 90
 
       - name: 🚦 Final Training Status
         if: always()
