@@ -295,11 +295,13 @@ jobs:
           mkdir -p models
           MODEL_NUMBER=0
           CURRENT_MODEL_ID="ml_five_intent_v1"
-          if [ -f assistant-service-baseline/models/model_manifest.json ]; then
-            CURRENT_MODEL_ID=$(jq -r '.model_id // "ml_five_intent_v1"' assistant-service-baseline/models/model_manifest.json)
-            if [[ "${CURRENT_MODEL_ID:-}" =~ ^model-([0-9]+)$ ]]; then
-              MODEL_NUMBER=$((10#${BASH_REMATCH[1]}))
+          if [ -s assistant-service-baseline/models/model_manifest.json ]; then
+            CURRENT_MODEL_ID=$(jq -er '.model_id' assistant-service-baseline/models/model_manifest.json)
+            if [[ ! "$CURRENT_MODEL_ID" =~ ^model-[0-9]{4,}$ ]]; then
+              echo "::error::Assistant-Service model manifest has an invalid model identity."
+              exit 1
             fi
+            MODEL_NUMBER=$((10#${CURRENT_MODEL_ID#model-}))
           fi
           NEXT_NUMBER=$((MODEL_NUMBER + 1))
           MODEL_ID=$(printf 'model-%04d' "$NEXT_NUMBER")
@@ -684,7 +686,14 @@ jobs:
           git fetch origin main
           git checkout -B main origin/main
 
-          MAIN_MODEL_ID=$(jq -r '.model_id // "ml_five_intent_v1"' models/model_manifest.json 2>/dev/null || echo "ml_five_intent_v1")
+          MAIN_MODEL_ID="ml_five_intent_v1"
+          if [ -s models/model_manifest.json ]; then
+            MAIN_MODEL_ID=$(jq -er '.model_id' models/model_manifest.json)
+            if [[ ! "$MAIN_MODEL_ID" =~ ^model-[0-9]{4,}$ ]]; then
+              echo "::error::Current Assistant-Service model manifest has an invalid model identity."
+              exit 1
+            fi
+          fi
           if [[ "$MAIN_MODEL_ID" =~ ^model-([0-9]+)$ ]] && [[ "$MODEL_ID" =~ ^model-([0-9]+)$ ]]; then
             MAIN_MODEL_NUMBER=0
             CANDIDATE_MODEL_NUMBER=0
