@@ -326,6 +326,64 @@ jobs:
       # models/assistant_intent_model.pkl
       # ======================================================
 
+      - name: 📊 Build dynamic per-class email report
+        id: report
+        if: always()
+        env:
+          ELIGIBILITY_JSON: ${{ steps.metrics.outputs.eligibility_json }}
+        shell: bash
+        run: |
+          python - <<'PY'
+          import html
+          import json
+          import os
+
+          try:
+              report = json.loads(os.environ.get("ELIGIBILITY_JSON") or "{}")
+          except json.JSONDecodeError:
+              report = {}
+
+          rows = []
+          for intent, details in sorted(report.get("class_report", {}).items()):
+              rows.append(
+                  "<tr>"
+                  f"<td>{html.escape(intent)}</td>"
+                  f"<td>{details.get('reviewed_unique_examples', 0)}</td>"
+                  f"<td>{details.get('minimum_required', 0)}</td>"
+                  f"<td>{details.get('additional_examples_needed', 0)}</td>"
+                  f"<td>{html.escape(str(details.get('status', 'unknown')))}</td>"
+                  "</tr>"
+              )
+          summary = (
+              "<p><b>Registered classes:</b> {registered} &nbsp; "
+              "<b>Reviewed classes:</b> {reviewed} &nbsp; "
+              "<b>Eligible classes:</b> {eligible} &nbsp; "
+              "<b>Trained classes:</b> {trained}</p>"
+              "<p><b>Invalid label rows:</b> {invalid} &nbsp; "
+              "<b>Conflicting label rows:</b> {conflicts} &nbsp; "
+              "<b>Duplicate rows removed:</b> {duplicates}</p>"
+          ).format(
+              registered=report.get("registered_intent_classes", 0),
+              reviewed=report.get("reviewed_intent_classes", 0),
+              eligible=report.get("eligible_intent_classes", 0),
+              trained=report.get("trained_intent_classes", 0),
+              invalid=report.get("invalid_label_rows", 0),
+              conflicts=report.get("conflicting_label_rows", 0),
+              duplicates=report.get("duplicate_rows_removed", 0),
+          )
+          table = (
+              summary
+              + "<table border='1' cellpadding='6' cellspacing='0'>"
+              + "<tr><th>Registered intent</th><th>Reviewed unique examples</th>"
+              + "<th>Minimum required</th><th>Additional needed</th><th>Status</th></tr>"
+              + "".join(rows)
+              + "</table>"
+          )
+          delimiter = "CLASS_REPORT_" + os.environ.get("GITHUB_RUN_ID", "local")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"class_table<<{delimiter}\\n{table}\\n{delimiter}\\n")
+          PY
+
       - name: 🔎 Verify Dynamic Model Artifact and Manifest
         id: check_model
         if: always()
@@ -520,7 +578,7 @@ jobs:
             <p>Only audit-complete human-reviewed labels from the Assistant-Service registered intent catalogue are eligible. Classes are trained dynamically when they meet the per-class evidence threshold.</p>
 
             <p>Insufficient classes/data or a quality rejection is an expected skipped run. The previous artifact remains unchanged. The per-class eligibility report is attached below.</p>
-            <div>${{ steps.metrics.outputs.eligibility_json }}</div>
+            ${{ steps.report.outputs.class_table }}
 
             <p>A pull request is not a production deployment. Review and merge are required before Assistant-Service main changes.</p>
 
