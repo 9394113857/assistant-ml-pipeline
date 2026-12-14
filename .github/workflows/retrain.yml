@@ -317,8 +317,11 @@ jobs:
             echo "PRODUCTION_MODEL_MANIFEST_PATH=" >> "$GITHUB_ENV"
             echo "No prior production artifact found; baseline comparison will be reported unavailable."
           fi
-          OPEN_MODEL_PR_URL=$(gh api "repos/$REPO/pulls?state=open&per_page=100" --jq ".[] | select(.head.ref | startswith(\"ml-model/$MODEL_ID-\")) | .html_url" | head -n 1 || true)
+          OPEN_MODEL_PR_JSON=$(gh api "repos/$REPO/pulls?state=open&per_page=100" --jq ".[] | select(.head.ref | startswith(\"ml-model/$MODEL_ID-\"))" | head -n 1 || true)
+          OPEN_MODEL_PR_URL=$(printf '%s' "$OPEN_MODEL_PR_JSON" | jq -r '.html_url // empty')
+          OPEN_MODEL_PR_BRANCH=$(printf '%s' "$OPEN_MODEL_PR_JSON" | jq -r '.head.ref // empty')
           echo "existing_pr_url=${OPEN_MODEL_PR_URL:-}" >> "$GITHUB_OUTPUT"
+          echo "existing_pr_branch=${OPEN_MODEL_PR_BRANCH:-}" >> "$GITHUB_OUTPUT"
           echo "EXISTING_MODEL_PR_URL=${OPEN_MODEL_PR_URL:-}" >> "$GITHUB_ENV"
           LATEST_MERGED_MODEL_ID="$MODEL_ID"
           LATEST_MODEL_MAIN_SHA=$(git -C assistant-service-baseline rev-parse HEAD)
