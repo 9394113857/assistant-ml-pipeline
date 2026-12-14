@@ -850,7 +850,7 @@ jobs:
 
               <tr>
                 <th align="left">Pull Request</th>
-                <td>${{ steps.deploy_step.outputs.pull_request_url || 'N/A' }}</td>
+                <td>${{ steps.deploy_step.outputs.pull_request_url || steps.baseline.outputs.existing_pr_url || 'N/A' }}</td>
               </tr>
 
             </table>
