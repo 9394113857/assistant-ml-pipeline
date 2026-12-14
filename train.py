@@ -35,7 +35,7 @@ from intent_scope import (
 )
 
 TABLE_NAME = "public.assistant_training_logs"
-SOURCE_MODEL_VERSION = "rule_v4"
+SOURCE_MODEL_VERSION = "all_audit_complete_reviewed_versions"
 MODEL_PATH = "models/assistant_intent_model.pkl"
 MANIFEST_PATH = "models/model_manifest.json"
 PRODUCTION_MODEL_PATH = os.getenv("PRODUCTION_MODEL_PATH", "")
@@ -113,10 +113,9 @@ def main():
     # Registry filtering and invalid-label accounting happen in Python so the
     # report can explain unsupported labels instead of silently hiding them.
     query = text(f"""
-        SELECT user_message, actual_intent, reviewer_user_id, reviewed_at
+        SELECT user_message, actual_intent, reviewer_user_id, reviewed_at, model_version
         FROM {TABLE_NAME}
-        WHERE model_version = :source_model_version
-          AND reviewer_user_id IS NOT NULL
+        WHERE reviewer_user_id IS NOT NULL
           AND reviewed_at IS NOT NULL
           AND actual_intent IS NOT NULL
           AND BTRIM(actual_intent) <> ''
@@ -131,7 +130,7 @@ def main():
         with engine.connect() as connection:
             connection.execute(text("SELECT 1"))
         frame = pd.read_sql(
-            query, engine, params={"source_model_version": SOURCE_MODEL_VERSION}
+            query, engine
         )
     except Exception as exc:
         stop_training(
