@@ -188,13 +188,9 @@ def main():
             if previous_dataset_hash:
                 unchanged_dataset = previous_dataset_hash == reviewed_dataset_sha256
             else:
-                previous_counts = previous_snapshot.get("reviewed_unique_examples_per_intent", {})
-                current_counts = eligibility_report.get("unique_messages_per_intent", {})
-                new_examples = sum(
-                    max(0, int(current_counts.get(intent, 0)) - int(previous_counts.get(intent, 0)))
-                    for intent in set(current_counts) | set(previous_counts)
-                )
-                unchanged_dataset = new_examples == 0
+                # One-time migration: old snapshots have counts but no content
+                # fingerprint, so perform one safe candidate evaluation.
+                unchanged_dataset = False
             if unchanged_dataset:
                 stop_training(
                     "The eligible reviewed training dataset has not changed since the previous successful run. "
