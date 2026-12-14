@@ -46,6 +46,7 @@ MINIMUM_ELIGIBLE_CLASSES = 2
 MINIMUM_ACCURACY = 0.70
 MINIMUM_MACRO_F1 = 0.60
 MINIMUM_PER_CLASS_RECALL = 0.50
+MAXIMUM_CLASS_IMBALANCE_RATIO = 20.0
 MAXIMUM_BASELINE_F1_REGRESSION = 0.03
 TEST_SIZE = 0.20
 RANDOM_STATE = 42
@@ -135,7 +136,7 @@ def prepare_training_data(frame, registered_intents=SUPPORTED_INTENTS):
         "registered_intent_classes": len(registered),
         "reviewed_intent_classes": sum(1 for count in counts.values() if count > 0),
         "eligible_intent_classes": len(eligible_classes),
-        "trained_intent_classes": len(eligible_classes),
+        "trained_intent_classes": 0,
         "eligible_classes": eligible_classes,
         "unique_messages_per_intent": counts,
         "class_report": class_report,
