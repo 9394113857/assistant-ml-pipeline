@@ -250,6 +250,48 @@ jobs:
           git clone --depth 1 "https://x-access-token:${TOKEN}@github.com/${REPO}.git" assistant-service-baseline
           git -C assistant-service-baseline fetch --tags --force
           export GH_TOKEN="$TOKEN"
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+
+          def assigned_literal(path, name):
+              tree = ast.parse(Path(path).read_text(encoding="utf-8"))
+              for node in ast.walk(tree):
+                  if isinstance(node, ast.Assign) and any(
+                      isinstance(target, ast.Name) and target.id == name
+                      for target in node.targets
+                  ):
+                      return ast.literal_eval(node.value)
+              raise SystemExit(f"Trusted registry assignment {name} is missing.")
+
+          pipeline_intents = assigned_literal("intent_scope.py", "SUPPORTED_INTENTS")
+          service_scope = Path("assistant-service-baseline/app/services/ml_intent_scope.py")
+          service_registry = Path("assistant-service-baseline/app/services/intent_registry.py")
+          supported_intents = assigned_literal(service_scope, "SUPPORTED_REVIEW_INTENTS")
+          registry_tree = ast.parse(service_registry.read_text(encoding="utf-8"))
+          handler_keys = set()
+          for node in ast.walk(registry_tree):
+              if isinstance(node, ast.Assign) and any(
+                  isinstance(target, ast.Name) and target.id == "INTENT_HANDLER_MAP"
+                  for target in node.targets
+              ):
+                  handler_keys = {
+                      ast.literal_eval(key) for key in node.value.keys
+                      if isinstance(key, ast.Constant) and isinstance(key.value, str)
+                  }
+                  break
+          if set(pipeline_intents) != set(supported_intents):
+              raise SystemExit(
+                  "Pipeline intent catalogue differs from Assistant-Service SUPPORTED_REVIEW_INTENTS."
+              )
+          if not set(supported_intents).issubset(handler_keys):
+              missing = sorted(set(supported_intents) - handler_keys)
+              raise SystemExit(f"Registered intents have no application handler: {missing}")
+          print(
+              f"Registry synchronization passed: {len(supported_intents)} intents; "
+              "every class has an Assistant-Service handler."
+          )
+          PY
           mkdir -p models
           MODEL_NUMBER=0
           if [ -f assistant-service-baseline/models/model_manifest.json ]; then
