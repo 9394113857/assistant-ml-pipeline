@@ -348,6 +348,7 @@ jobs:
             DEPLOYED_VERSION="unavailable"
             DEPLOYED_MODEL_LOADED="unavailable"
           fi
+          PRODUCTION_HEALTH_HTTP="$HEALTH_CODE"
 
           {
             echo "MODEL_ID=$MODEL_ID"
@@ -360,6 +361,7 @@ jobs:
             echo "DEPLOYED_COMMIT=$DEPLOYED_COMMIT"
             echo "DEPLOYED_VERSION=$DEPLOYED_VERSION"
             echo "DEPLOYED_MODEL_LOADED=$DEPLOYED_MODEL_LOADED"
+            echo "PRODUCTION_HEALTH_HTTP=$PRODUCTION_HEALTH_HTTP"
           } >> "$GITHUB_ENV"
           echo "model_id=$MODEL_ID" >> "$GITHUB_OUTPUT"
           echo "Next immutable model identity: $MODEL_ID"
@@ -483,8 +485,11 @@ jobs:
           except json.JSONDecodeError:
               report = {}
 
+          class_report = report.get("class_report", {})
+          pending_count = sum(1 for details in class_report.values() if details.get("status") == "pending_review")
+          insufficient_count = sum(1 for details in class_report.values() if details.get("status") == "insufficient_examples")
           rows = []
-          for intent, details in sorted(report.get("class_report", {}).items()):
+          for intent, details in sorted(class_report.items()):
               rows.append(
                   "<tr>"
                   f"<td>{html.escape(intent)}</td>"
@@ -498,7 +503,9 @@ jobs:
               "<p><b>Registered classes:</b> {registered} &nbsp; "
               "<b>Reviewed classes:</b> {reviewed} &nbsp; "
               "<b>Eligible classes:</b> {eligible} &nbsp; "
-              "<b>Trained classes:</b> {trained}</p>"
+              "<b>Trained classes:</b> {trained} &nbsp; "
+              "<b>Pending review:</b> {pending} &nbsp; "
+              "<b>Insufficient examples:</b> {insufficient}</p>"
               "<p><b>Invalid label rows:</b> {invalid} &nbsp; "
               "<b>Conflicting label rows:</b> {conflicts} &nbsp; "
               "<b>Duplicate rows removed:</b> {duplicates}</p>"
@@ -507,6 +514,8 @@ jobs:
               reviewed=report.get("reviewed_intent_classes", 0),
               eligible=report.get("eligible_intent_classes", 0),
               trained=report.get("trained_intent_classes", 0),
+              pending=pending_count,
+              insufficient=insufficient_count,
               invalid=report.get("invalid_label_rows", 0),
               conflicts=report.get("conflicting_label_rows", 0),
               duplicates=report.get("duplicate_rows_removed", 0),
@@ -778,6 +787,7 @@ jobs:
               <tr><th align="left">Production Model ID</th><td>${{ env.DEPLOYED_MODEL_ID }}</td></tr>
               <tr><th align="left">Production Deployed Commit</th><td>${{ env.DEPLOYED_COMMIT }}</td></tr>
               <tr><th align="left">Production Model Loaded</th><td>${{ env.DEPLOYED_MODEL_LOADED }}</td></tr>
+              <tr><th align="left">Production Health HTTP</th><td>${{ env.PRODUCTION_HEALTH_HTTP }}</td></tr>
               <tr><th align="left">Release Tag Status</th><td>${{ env.RELEASE_TAG_STATUS }}</td></tr>
 
               <tr>
@@ -807,7 +817,7 @@ ${{ steps.report.outputs.metrics_table }}
 <h3>New reviewed examples since previous run</h3>
 ${{ steps.report.outputs.delta_table }}
 
-            <p>Only exact model-artifact and manifest PRs from the trusted ml-model branch may request auto-merge after dedicated CI, manifest, class-registry and SHA-256 checks. Pipeline source-code PRs remain manual-review only. A model PR merge does not deploy production; an immutable application release tag is still required.</p>
+            <p>Only exact model-artifact and manifest PRs from the trusted ml-model branch may request auto-merge after dedicated CI, manifest, class-registry and SHA-256 checks. Pipeline source-code PRs remain manual-review only. If a model PR is already open, this run avoids creating a duplicate. A model PR merge does not deploy production; an immutable application release tag is still required.</p>
 
             <p>
               <a href="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}">
