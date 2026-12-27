@@ -13,7 +13,6 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write
 
 jobs:
   validate:
@@ -102,43 +101,3 @@ jobs:
   # Pipeline source-code PRs are deliberately not auto-merged.
   # Only Assistant-Service model-artifact PRs may request auto-merge after
   # dedicated artifact checks and changed-file allowlist validation.
-
-  # Email is informational only and must never block CI or auto-merge.
-  notify-ci-result:
-    name: 📧 Email PR CI Result
-    runs-on: ubuntu-latest
-    needs:
-      - validate
-    if: >-
-      always()
-      && github.event_name == 'pull_request'
-      && github.event.pull_request.base.ref == 'main'
-    steps:
-      - name: 📧 Send CI Result Email
-        continue-on-error: true
-        uses: dawidd6/action-send-mail@v3
-        with:
-          server_address: smtp.gmail.com
-          server_port: 465
-          username: ${{ secrets.MAIL_USERNAME }}
-          password: ${{ secrets.MAIL_PASSWORD }}
-          secure: true
-          from: Assistant ML Pipeline CI
-          to: ${{ secrets.MAIL_TO }}
-          cc: ${{ secrets.MAIL_CC }}
-          subject: "Assistant ML Pipeline PR CI - ${{ needs.validate.result }}"
-          html_body: |
-            <h2>Assistant ML Pipeline - Pull Request CI</h2>
-            <table border="1" cellpadding="8" cellspacing="0">
-              <tr><th align="left">Repository</th><td>${{ github.repository }}</td></tr>
-              <tr><th align="left">Pull Request</th><td>#${{ github.event.pull_request.number }} - ${{ github.event.pull_request.title }}</td></tr>
-              <tr><th align="left">Source Branch</th><td>${{ github.head_ref }}</td></tr>
-              <tr><th align="left">Target Branch</th><td>${{ github.base_ref }}</td></tr>
-              <tr><th align="left">Validation Result</th><td>${{ needs.validate.result }}</td></tr>
-              <tr><th align="left">Source PR Merge Policy</th><td>Manual review required; source-code PR auto-merge is disabled</td></tr>
-              <tr><th align="left">Commit</th><td>${{ github.event.pull_request.head.sha }}</td></tr>
-            </table>
-            <p>Pipeline source-code changes require manual review and merge. Model-artifact promotion is handled by a separate Assistant-Service workflow with an exact changed-file allowlist.</p>
-            <p>This CI workflow does not build Docker images, create tags/releases, deploy to Render, or start ML training.</p>
-            <p><a href="${{ github.event.pull_request.html_url }}">Open pull request</a> ·
-            <a href="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}">Open workflow run</a></p>
